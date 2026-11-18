@@ -18,6 +18,7 @@ public actor EffectHandler {
     private let humanMessageLog: HumanMessageLog
     private let conversationStore: ConversationStore
     private let remoteMachines: (any RemoteMachineControl)?
+    private let settingsStore: SettingsStore?
     /// The channels home when it is another master: channel writes go there.
     private var channelsHome: (@Sendable () async -> ChannelsHomeRoute?)?
 
@@ -105,7 +106,8 @@ public actor EffectHandler {
         queuedPromptJournal: QueuedPromptJournal? = nil,
         remoteMachines: (any RemoteMachineControl)? = nil,
         humanMessageLog: HumanMessageLog? = nil,
-        conversationStore: ConversationStore? = nil
+        conversationStore: ConversationStore? = nil,
+        settingsStore: SettingsStore? = nil
     ) {
         self.coordinationStore = coordinationStore
         self.tmuxAdapter = tmuxAdapter
@@ -116,6 +118,7 @@ public actor EffectHandler {
         self.humanMessageLog = humanMessageLog ?? HumanMessageLog()
         self.conversationStore = conversationStore ?? ConversationStore()
         self.remoteMachines = remoteMachines
+        self.settingsStore = settingsStore
     }
 
     public func execute(_ effect: Effect, dispatch: @MainActor @Sendable (Action) -> Void) async {
@@ -150,6 +153,40 @@ public actor EffectHandler {
                 try await coordinationStore.writeTombstones(tombstones)
             } catch {
                 KanbanCodeLog.warn("effect", "persistTombstones failed: \(error)")
+            }
+
+        case .persistMachinePolicy(let projects, let sshMachines):
+            guard let settingsStore else {
+                KanbanCodeLog.warn("effect", "persistMachinePolicy skipped: no settings store")
+                return
+            }
+            do {
+                // Only the policy fields are written, so a project edited
+                // elsewhere in the meantime keeps its other fields.
+                let saved = try await settingsStore.update { settings in
+                    for project in projects {
+                        guard let index = settings.projects.firstIndex(where: { $0.path == project.path }) else { continue }
+                        settings.projects[index].allowedMachines = project.allowedMachines
+                        settings.projects[index].defaultMachine = project.defaultMachine
+                    }
+                    if let sshMachines {
+                        var boxd = settings.boxd ?? BoxdSettings()
+                        boxd.sshMachines = sshMachines
+                        settings.boxd = boxd
+                    }
+                }
+                // The file is the truth: a reload that raced this write is
+                // corrected by the settings it ended up with.
+                await dispatch(.settingsLoaded(
+                    projects: saved.projects,
+                    excludedPaths: saved.globalView.excludedPaths,
+                    remote: saved.remote,
+                    remoteMode: saved.remoteMode,
+                    boxd: saved.boxd
+                ))
+            } catch {
+                KanbanCodeLog.warn("effect", "persistMachinePolicy failed: \(error)")
+                await dispatch(.setNotice("Could not save the machine settings: \(error.localizedDescription)", kind: .error))
             }
 
         case .createTmuxSession(let cardId, let name, let path, let isExtra):
