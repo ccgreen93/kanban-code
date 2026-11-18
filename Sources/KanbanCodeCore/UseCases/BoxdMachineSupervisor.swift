@@ -47,6 +47,10 @@ public enum BoxdSupervisorError: Error, LocalizedError, Equatable {
     case initFailed(String)
     case notConnected(String)
     case noCliBundle
+    /// The project does not allow the machine (see `MachinePolicy`).
+    case machineNotAllowed(String)
+    /// The projects could not be read, so the policy cannot be checked.
+    case policyUnavailable
 
     public var errorDescription: String? {
         switch self {
@@ -55,6 +59,8 @@ public enum BoxdSupervisorError: Error, LocalizedError, Equatable {
         case .initFailed(let message): "The initialization command failed: \(message)"
         case .notConnected(let name): "Machine \(name) is not connected"
         case .noCliBundle: "The kanban CLI bundle was not found in the app"
+        case .machineNotAllowed(let message): message
+        case .policyUnavailable: "The project settings could not be read, so the allowed machines of the project are unknown"
         }
     }
 }
@@ -110,11 +116,14 @@ public actor BoxdMachineSupervisor: RemoteMachineControl {
     private let loginAccounts: any LoginAccountMemory
     /// Current links of the board, read when a sweep decides what a machine is for.
     public typealias LinksProvider = @Sendable () async -> [Link]
+    /// The configured projects, nil when they cannot be read.
+    public typealias ProjectsProvider = @Sendable () async -> [Project]?
 
     private var dispatch: Dispatch?
     private var proxyRunner: ProxyRunner?
     private var busyCheck: BusyCheck?
     private var linksProvider: LinksProvider?
+    private var projectsProvider: ProjectsProvider?
     private var machines: [String: MachineRuntime] = [:]
     /// Machines a card left focus for while their resume was still running.
     private var peekPauseRequested: Set<String> = []
@@ -165,6 +174,24 @@ public actor BoxdMachineSupervisor: RemoteMachineControl {
 
     public func setLinksProvider(_ provider: @escaping LinksProvider) {
         self.linksProvider = provider
+    }
+
+    /// Makes `prepare` check the machine policy of the project: the last line
+    /// of defence behind the checks of the master engine.
+    public func setProjectsProvider(_ provider: @escaping ProjectsProvider) {
+        self.projectsProvider = provider
+    }
+
+    /// Throws when the project of `projectPath` does not allow `machine`, a
+    /// nil machine being a new one. Without a provider nothing is checked.
+    private func enforceMachinePolicy(projectPath: String, machine: String?) async throws {
+        guard let projectsProvider else { return }
+        guard let projects = await projectsProvider() else { throw BoxdSupervisorError.policyUnavailable }
+        guard let project = MachinePolicy.project(for: projectPath, in: projects) else { return }
+        guard MachinePolicy.isAllowed(machine: machine, for: project) else {
+            KanbanCodeLog.warn(Self.subsystem, "Refused \(project.name) on \(machine ?? "a new machine")")
+            throw BoxdSupervisorError.machineNotAllowed(MachinePolicy.refusalMessage(machine: machine, project: project))
+        }
     }
 
     // MARK: - Queries
@@ -366,6 +393,8 @@ public actor BoxdMachineSupervisor: RemoteMachineControl {
     ///   An empty name asks for a random one, as `claude --worktree` does.
     /// - `sessionNames`: tmux names the card will use, registered as remote
     ///   before anything runs.
+    /// - `projectPath`: the project of the card, whose allowed machines are
+    ///   checked first; the local path of the checkout when nil.
     public func prepare(
         cardId: String,
         localProjectPath: String,
@@ -374,8 +403,11 @@ public actor BoxdMachineSupervisor: RemoteMachineControl {
         existingWorktree: WorktreeLink?,
         sessionNames: [String],
         runInit: Bool = true,
+        projectPath: String? = nil,
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> BoxdPreparation {
+        // Before anything is created, started or recorded for the card.
+        try await enforceMachinePolicy(projectPath: projectPath ?? localProjectPath, machine: existingMachine)
         let settings = await settingsProvider()
         let repoRoot = Self.repositoryRoot(of: localProjectPath)
         let originURL = await Self.originURL(of: repoRoot)

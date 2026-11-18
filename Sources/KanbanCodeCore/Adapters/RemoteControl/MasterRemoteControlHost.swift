@@ -196,7 +196,7 @@ public final class MasterRemoteControlHost: RemoteControlHost, @unchecked Sendab
             let title = request.name?.trimmingCharacters(in: .whitespacesAndNewlines)
             let imagePaths = try RemotePromptImages.write(
                 RemotePromptImages.decode(request.images), to: RemotePromptImages.taskDirectory, prefix: "remote")
-            return engine.createRemoteTask(RemoteLaunchRequest(
+            let launchRequest = RemoteLaunchRequest(
                 projectPath: projectPath,
                 prompt: request.prompt,
                 title: title?.isEmpty == false ? title : nil,
@@ -207,7 +207,13 @@ public final class MasterRemoteControlHost: RemoteControlHost, @unchecked Sendab
                 imagePaths: imagePaths,
                 machine: request.machine?.trimmingCharacters(in: .whitespacesAndNewlines),
                 human: request.human == true
-            ))
+            )
+            // A machine the project does not allow is an answer, not a card
+            // that fails to start.
+            if let refusal = engine.remoteLaunchRefusal(launchRequest) {
+                throw RemoteHostError.forbidden(refusal)
+            }
+            return engine.createRemoteTask(launchRequest)
         }
         for _ in 0..<30 {
             if let card = try? await MainActor.run(body: { try remoteCard(cardId) }) { return card }
