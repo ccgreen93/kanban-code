@@ -106,7 +106,7 @@ struct BoxdSettingsView: View {
                             .frame(width: 130)
                         Button {
                             sshMachines.removeAll { $0.name == machine.name && $0.target == machine.target }
-                            scheduleSave()
+                            scheduleSave(immediately: true)
                         } label: {
                             Image(systemName: "minus.circle")
                         }
@@ -118,6 +118,8 @@ struct BoxdSettingsView: View {
                             .foregroundStyle(.secondary)
                             .padding(.leading, 16)
                     }
+                    MachineProjectsChecklist(machineName: machine.name)
+                        .padding(.leading, 16)
                 }
             }
             .onChange(of: sshMachines) { scheduleSave() }
@@ -125,6 +127,7 @@ struct BoxdSettingsView: View {
             HStack {
                 Button("Add machine") {
                     sshMachines.append(SshMachine(name: "machine-\(sshMachines.count + 1)", target: ""))
+                    scheduleSave(immediately: true)
                 }
                 .controlSize(.small)
                 Button("Check") { Task { await probeSshMachines() } }
@@ -312,16 +315,32 @@ struct BoxdSettingsView: View {
         }
     }
 
-    private func scheduleSave() {
+    /// Saves the form. The ssh machines go through the board's store, which
+    /// moves the allowed machines of every project along with a renamed or
+    /// removed machine; the rest is written to the settings here. A machine
+    /// that is added or removed is dispatched at once, so it can never be
+    /// mistaken for a rename of another one; typing a name waits for a pause.
+    private func scheduleSave(immediately: Bool = false) {
         guard loaded else { return }
         saveTask?.cancel()
         let boxd = currentSettings()
+        if immediately {
+            AppComposition.shared.store.dispatch(.sshMachinesEdited(boxd.sshMachines))
+        }
         saveTask = Task {
-            try? await Task.sleep(for: .milliseconds(500))
+            if !immediately {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
             guard !Task.isCancelled else { return }
-            guard var settings = try? await settingsStore.read() else { return }
-            settings.boxd = boxd
-            try? await settingsStore.write(settings)
+            if !immediately {
+                AppComposition.shared.store.dispatch(.sshMachinesEdited(boxd.sshMachines))
+            }
+            // The machines are the store's to write: keep what the file has.
+            _ = try? await settingsStore.update { settings in
+                var merged = boxd
+                merged.sshMachines = settings.boxd?.sshMachines ?? boxd.sshMachines
+                settings.boxd = merged
+            }
             NotificationCenter.default.post(name: .kanbanCodeSettingsChanged, object: nil)
         }
     }
