@@ -17,15 +17,22 @@ Load the `ponytail` skill before you start and follow it alongside
 `bmad-build`: the smallest change that fully solves each step.
 
 - Commit each finished step, so nothing is lost if the session restarts.
-- Run the project's tests, lint and type checks, and review your own diff
-  before you finish, including a pass with the `ponytail-review` skill for
-  what to cut.
+- Run the project's tests, lint and type checks.
+- After `bmad-build` finishes, and before you push, run `/ponytail-review`
+  on everything this branch changes against the main branch. `bmad-build`
+  has already reviewed correctness; this pass is for what it does not
+  cover: load, security, and code that should not exist. Fix every Must
+  fix, apply the Should fix and lean findings you agree with, commit them
+  on their own, and run the checks again. Never cut validation, error
+  handling or tests to shrink the diff.
 - Push the branch and open a pull request with `gh pr create`: a
   Conventional Commit title, and a body linking the spec and saying what
-  changed, why, the tests run, and anything you are unsure about.
+  changed, why, the tests run, the Ponytail verdict and any findings you
+  skipped, and anything you are unsure about.
 
-Then hand off to `review` with the PR link, the commits, the check results
-and anything you are unsure about in the summary.
+Then hand off to `review` with the PR link, the commits, the check results,
+the Ponytail verdict and any findings you skipped, and anything you are
+unsure about in the summary.
 
 Pushing: push only this card's branch (`git push -u origin HEAD` the first
 time), and merge the main branch in rather than rebasing. Kanban Code's

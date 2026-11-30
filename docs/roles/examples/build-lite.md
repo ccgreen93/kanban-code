@@ -13,15 +13,19 @@ skips the spec.
    change that fully solves the task. Make the change and add or update
    tests for it.
 2. Run the project's tests, lint and type checks. Fix what fails.
-3. Run the `ponytail-review` skill on your branch and fix the findings you
-   agree with, then rerun the checks.
+3. Run `/ponytail-review` on everything this branch changes against the
+   main branch, committed or not. Fix every Must fix. Apply the Should fix
+   and lean findings you agree with; for each one you skip, note why in one
+   line. Never cut validation, error handling or tests to shrink the diff.
+   If you changed anything, run the tests, lint and type checks again.
 4. Commit with a Conventional Commit message.
 5. Push the branch and open a pull request with `gh pr create`: a
    Conventional Commit title, and a body saying what changed, why, and the
    tests run.
 
-Then hand off to `review` with the PR link, the commits and the check
-results in the summary.
+Then hand off to `review` with the PR link, the commits, the check
+results, and the Ponytail verdict with any findings you skipped and why,
+in the summary.
 
 If the change turns out bigger than medium, stop changing code, commit what
 you have (do not open a PR), and hand off to `spec` with the new size and
