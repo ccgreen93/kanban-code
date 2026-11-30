@@ -9,8 +9,8 @@ column: in_review
 
 This card's change is in review, on an open pull request.
 
-1. Run the `bmad-code-review` skill on the branch and fix the findings you
-   confirm.
+1. Run the `bmad-code-review` skill on the branch, then the
+   `ponytail-review` skill for what to cut. Fix the findings you confirm.
 2. Fix the pull request's review comments, failing checks and conflicts
    with the main branch.
 3. Push the fixes. After each push, comment on the pull request: what
@@ -24,11 +24,7 @@ that built the change (`build-lite` or `build`, see the earlier stages).
 When the checks are green and every comment is addressed, hand off to
 `merge`.
 
-Pushing rules:
-
-- Push this card's branch only, with a plain `git push` (`git push -u
-  origin HEAD` the first time). Never push to the main branch, never
-  force-push, and never rebase a branch that is already pushed: merge the
-  main branch in instead.
-- Never merge the pull request, enable auto-merge, or approve it. The human
-  merges.
+Pushing: push only this card's branch (`git push -u origin HEAD` the first
+time), and merge the main branch in rather than rebasing. Kanban Code's
+gates refuse pushes to main, force-pushes, approvals and merges: the human
+merges.

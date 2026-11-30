@@ -9,10 +9,14 @@ column: in_progress
 This is a small, small-medium or medium change with a clear outcome; it
 skips the spec.
 
-1. Make the change and add or update tests for it.
+1. Load the `ponytail` skill and follow it while you work: the smallest
+   change that fully solves the task. Make the change and add or update
+   tests for it.
 2. Run the project's tests, lint and type checks. Fix what fails.
-3. Commit with a Conventional Commit message.
-4. Push the branch and open a pull request with `gh pr create`: a
+3. Run the `ponytail-review` skill on your branch and fix the findings you
+   agree with, then rerun the checks.
+4. Commit with a Conventional Commit message.
+5. Push the branch and open a pull request with `gh pr create`: a
    Conventional Commit title, and a body saying what changed, why, and the
    tests run.
 
@@ -23,11 +27,7 @@ If the change turns out bigger than medium, stop changing code, commit what
 you have (do not open a PR), and hand off to `spec` with the new size and
 why: bigger work gets a spec first.
 
-Pushing rules:
-
-- Push this card's branch only, with a plain `git push` (`git push -u
-  origin HEAD` the first time). Never push to the main branch, never
-  force-push, and never rebase a branch that is already pushed: merge the
-  main branch in instead.
-- Never merge the pull request, enable auto-merge, or approve it. The human
-  merges.
+Pushing: push only this card's branch (`git push -u origin HEAD` the first
+time), and merge the main branch in rather than rebasing. Kanban Code's
+gates refuse pushes to main, force-pushes, approvals and merges: the human
+merges.

@@ -123,7 +123,7 @@ public enum PromptBuilder {
 
         ```
         kanban role handoff <role> - <<'EOF'
-        What you did, where it is, what is left or risky.
+        What you did, where it is, what you did not check, what is left or risky.
         EOF
         ```
 

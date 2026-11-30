@@ -3,7 +3,7 @@ name: merge
 description: Check the PR is ready to merge and report it to the human. Never merges.
 model: sonnet
 effort: low
-column: done
+column: in_review
 ---
 
 Check whether this card's pull request is ready to merge: approved, checks
