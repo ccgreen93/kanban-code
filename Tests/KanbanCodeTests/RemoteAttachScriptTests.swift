@@ -61,6 +61,30 @@ struct RemoteAttachScriptTests {
         #expect(script.contains("fi; [ $r -eq 0 ] && break; if [ -e '/tmp/marker.paused' ]; then continue; fi; if [ $r -eq 9 ]; then n=$((n+1)); sleep 2; else sleep 3; fi; done"))
     }
 
+    @Test("an ssh machine with its own connect timeout attaches with it, the others keep the default")
+    func sshMachineConnectTimeout() {
+        let script = TerminalCache.remoteAttachScript(
+            boxd: "boxd", machine: nil, session: "claude-1234", readyMarker: "/tmp/marker",
+            sshTargets: ["box": "root@10.0.0.1", "other": "root@10.0.0.2"],
+            sshConnectTimeouts: ["box": 60])
+        #expect(script.contains(#"t=; ct=10; case "$m" in 'box') t='root@10.0.0.1'; ct=60;; 'other') t='root@10.0.0.2';; esac; "#))
+        #expect(script.contains("/usr/bin/ssh -tt -o BatchMode=yes -o ConnectTimeout=$ct -o ServerAliveInterval=15"))
+        #expect(!script.contains("ConnectTimeout=10"))
+
+        // The value is kept within what the settings allow.
+        let clamped = TerminalCache.remoteAttachScript(
+            boxd: "boxd", machine: nil, session: "claude-1234", readyMarker: "/tmp/marker",
+            sshTargets: ["box": "root@10.0.0.1"], sshConnectTimeouts: ["box": 900])
+        #expect(clamped.contains("ct=120;;"))
+    }
+
+    @Test("a rush session on an ssh machine opens rush there with the connect timeout of the machine")
+    func sshMachineRushConnectTimeout() {
+        let script = TerminalCache.remoteRushScript(target: "root@10.0.0.1", id: "0a1b2c3d", readyMarker: nil, connectTimeoutSeconds: 45)
+        #expect(script.contains("-o ConnectTimeout=45 -o ServerAliveInterval=15"))
+        #expect(!script.contains("ConnectTimeout=10"))
+    }
+
     @Test("a rush session on an ssh machine opens rush there (agtop without it), in truecolor, after the ready marker")
     func sshMachineRush() {
         let script = TerminalCache.remoteRushScript(target: "root@10.0.0.1", id: "0a1b2c3d", readyMarker: "/tmp/marker")
