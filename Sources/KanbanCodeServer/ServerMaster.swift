@@ -50,7 +50,8 @@ final class ServerMaster {
         let effectHandler = EffectHandler(
             coordinationStore: coordination,
             tmuxAdapter: tmux,
-            conversationStore: ConversationStore(kanbanHome: home)
+            conversationStore: ConversationStore(kanbanHome: home),
+            settingsStore: settingsStore
         )
         self.effectHandler = effectHandler
         let store = BoardStore(

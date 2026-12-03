@@ -97,7 +97,8 @@ struct LaunchConfirmationDialog: View {
             ? (UserDefaults.standard.object(forKey: "runRemotely_\(projectPath)") as? Bool ?? true)
             : RemoteLaunchOptions.initialRunRemotely(
                 lastRunRemote: remoteOptions?.lastRunRemote, cardMachine: cardMachine,
-                ownerMachine: remoteOptions?.ownerMachine, mode: mode, projectPath: projectPath)
+                ownerMachine: remoteOptions?.ownerMachine, mode: mode, projectPath: projectPath,
+                projectDefault: remoteOptions?.projectDefault(projectPath: projectPath))
         self._runRemotely = State(initialValue: remoteDefault)
         self._machineChoice = State(initialValue: remoteOptions?.initialMachineChoice(projectPath: projectPath)
             ?? cardMachine.map { BoxdMachineChoice.existing($0) } ?? .newMachine)
@@ -297,7 +298,7 @@ struct LaunchConfirmationDialog: View {
     @ViewBuilder
     private var remoteSection: some View {
         if remoteMode.runsOnMachines, canRunRemotely, let remoteOptions {
-            RunTargetPicker(remote: remoteOptions, runRemotely: $runRemotely, machineChoice: $machineChoice)
+            RunTargetPicker(remote: remoteOptions, projectPath: projectPath, runRemotely: $runRemotely, machineChoice: $machineChoice)
         } else {
             Toggle(remoteToggleLabel, isOn: canRunRemotely ? $runRemotely : .constant(false))
                 .font(.app(.callout))

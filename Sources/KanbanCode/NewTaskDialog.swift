@@ -382,7 +382,7 @@ struct NewTaskDialog: View {
     @ViewBuilder
     private var remoteSection: some View {
         if remoteMode.runsOnMachines, canRunRemotely, let remoteOptions {
-            RunTargetPicker(remote: remoteOptions, runRemotely: $runRemotely, machineChoice: $machineChoice)
+            RunTargetPicker(remote: remoteOptions, projectPath: resolvedProjectPath, runRemotely: $runRemotely, machineChoice: $machineChoice)
         } else {
             Toggle(remoteToggleLabel, isOn: canRunRemotely ? $runRemotely : .constant(false))
                 .font(.app(.callout))
@@ -431,9 +431,9 @@ struct NewTaskDialog: View {
         machineChoice = remoteOptions?.cardMachine.map { BoxdMachineChoice.existing($0) } ?? .newMachine
         guard let path = resolvedProjectPath else { return }
         if let remoteOptions { machineChoice = remoteOptions.initialMachineChoice(projectPath: path) }
-        runRemotely = remoteOptions?.cardMachine != nil
-            ? true
-            : RemoteLaunchOptions.defaultRunRemotely(mode: remoteMode, projectPath: path)
+        runRemotely = RemoteLaunchOptions.initialRunRemotely(
+            lastRunRemote: nil, cardMachine: remoteOptions?.cardMachine, mode: remoteMode, projectPath: path,
+            projectDefault: remoteOptions?.projectDefault(projectPath: path))
         createWorktree = UserDefaults.standard.object(forKey: "createWorktree_\(path)") as? Bool ?? true
     }
 

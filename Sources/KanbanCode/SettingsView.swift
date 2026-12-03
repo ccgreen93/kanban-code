@@ -1757,6 +1757,10 @@ struct ProjectEditSheet: View {
                         }
                     }
                 }
+
+                // Edits go to the board's store as they are made; Save below
+                // does not touch them.
+                ProjectMachinesSection(projectPath: path)
             }
 
             HStack {

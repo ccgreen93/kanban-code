@@ -625,6 +625,17 @@ public actor SettingsStore {
         ClaudeConfigDirectories.settingsChanged(settings, at: filePath)
     }
 
+    /// Reads, edits and writes the settings in one step on this actor, so two
+    /// edits of different fields never overwrite each other. Returns what was
+    /// written.
+    @discardableResult
+    public func update(_ edit: @Sendable (inout Settings) -> Void) throws -> Settings {
+        var settings = try read()
+        edit(&settings)
+        try write(settings)
+        return settings
+    }
+
     /// The file path for external access.
     public var path: String { filePath }
 
@@ -646,7 +657,9 @@ public actor SettingsStore {
         guard let index = settings.projects.firstIndex(where: { $0.path == project.path }) else {
             throw SettingsError.projectNotFound(project.path)
         }
-        settings.projects[index] = project
+        // The machine policy is edited through the board's actions only; a
+        // project sheet that was open meanwhile must not put an old copy back.
+        settings.projects[index] = Self.keepingMachinePolicy(of: settings.projects[index], in: project)
         try write(settings)
     }
 
@@ -663,8 +676,20 @@ public actor SettingsStore {
     /// Save the reordered projects list.
     public func reorderProjects(_ projects: [Project]) throws {
         var settings = try read()
-        settings.projects = projects
+        let stored = settings.projects
+        settings.projects = projects.map { project in
+            guard let current = stored.first(where: { $0.path == project.path }) else { return project }
+            return Self.keepingMachinePolicy(of: current, in: project)
+        }
         try write(settings)
+    }
+
+    /// `edited` with the machine policy of `stored`.
+    private static func keepingMachinePolicy(of stored: Project, in edited: Project) -> Project {
+        var project = edited
+        project.allowedMachines = stored.allowedMachines
+        project.defaultMachine = stored.defaultMachine
+        return project
     }
 }
 

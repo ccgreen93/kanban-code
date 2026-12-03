@@ -754,6 +754,7 @@ public final class RemoteControlServer: Sendable {
             case .notFound: return .error(404, e.message)
             case .badRequest: return .error(400, e.message)
             case .conflict: return .error(409, e.message)
+            case .forbidden: return .error(403, e.message)
             }
         }
         if let e = error as? RemoteError { return .error(400, e.error) }

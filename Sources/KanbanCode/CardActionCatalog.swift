@@ -113,10 +113,14 @@ struct CardActionEnvironment {
         var out: [(String, String)] = []
         let owner = card.owner?.id
         let onMachine = card.link.remote != nil && card.link.isRemote
-        if owner != nil || onMachine { out.append(("This Mac", "mac")) }
+        // Only the machines the project of the card allows are offered.
+        func allowed(_ machine: String) -> Bool {
+            state.isMachineAllowed(machine, projectPath: card.link.projectPath)
+        }
+        if owner != nil || onMachine, allowed(MachinePolicy.localMachine) { out.append(("This Mac", "mac")) }
         // One entry per machine: a machine that runs a master takes the card
         // over; an ssh machine without one runs it for this Mac.
-        for choice in state.machineChoices {
+        for choice in state.machineChoices where allowed(choice.name) {
             if let master = choice.master {
                 guard master.id != owner else { continue }
                 out.append((choice.masterOnline ? choice.name : "\(choice.name) (offline)", master.id))
