@@ -49,7 +49,7 @@ struct RunTargetPicker: View {
         guard remote.mode == .ssh else { return }
         await withTaskGroup(of: (String, Bool).self) { group in
             for machine in remote.sshMachines where !remote.masterMachines.contains(where: { $0.name == machine.name }) {
-                group.addTask { (machine.name, await SshHostPort.isReachable(target: machine.target)) }
+                group.addTask { (machine.name, await SshHostPort.isReachable(machine: machine)) }
             }
             for await (name, reachable) in group {
                 reachability[name] = reachable

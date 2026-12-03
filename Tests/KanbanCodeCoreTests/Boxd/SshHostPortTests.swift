@@ -150,6 +150,118 @@ struct SshHostPortTests {
         #expect(arguments.contains("BatchMode=yes"))
     }
 
+    // MARK: - Connect timeout
+
+    @Test("A machine that sets no connect timeout behaves as before")
+    func connectTimeoutDefault() {
+        let machine = SshMachine(name: "box", target: "root@h")
+        #expect(machine.connectTimeoutSeconds == nil)
+        #expect(machine.effectiveConnectTimeoutSeconds == 10)
+        #expect(machine.processTimeout(20) == 20)
+        #expect(machine.processTimeout(600) == 600)
+        #expect(SshHostPort.sshOptions(connectTimeoutSeconds: nil) == SshHostPort.options)
+        #expect(SshHostPort.options == [
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+        ])
+        #expect(SshHostPort.reachabilityArguments(target: "root@h", connectTimeoutSeconds: SshHostPort.reachabilityConnectTimeout(of: machine))
+            == ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "root@h", "--", "true"])
+        #expect(SshHostPort.reachabilityProcessTimeout(connectTimeoutSeconds: SshHostPort.reachabilityConnectTimeout(of: machine)) == 10)
+    }
+
+    @Test("Settings written before the connect timeout existed read with none, and a value survives a round trip")
+    func connectTimeoutDecoding() throws {
+        let old = try JSONDecoder().decode(SshMachine.self, from: Data(#"{"name":"box","target":"root@h","repoRoot":"~/code"}"#.utf8))
+        #expect(old.connectTimeoutSeconds == nil)
+
+        let settings = try JSONDecoder().decode(BoxdSettings.self, from: Data(#"{"sshMachines":[{"name":"box","target":"root@h"}]}"#.utf8))
+        #expect(settings.sshMachines.first?.connectTimeoutSeconds == nil)
+
+        let set = SshMachine(name: "box", target: "root@h", connectTimeoutSeconds: 60)
+        let decoded = try JSONDecoder().decode(SshMachine.self, from: JSONEncoder().encode(set))
+        #expect(decoded.connectTimeoutSeconds == 60)
+        #expect(decoded == set)
+
+        // Nothing is written for a machine that keeps the default.
+        let json = String(decoding: try JSONEncoder().encode(SshMachine(name: "box", target: "root@h")), as: UTF8.self)
+        #expect(!json.contains("connectTimeoutSeconds"))
+
+        // A value that is not a number reads as unset instead of failing the whole list.
+        let broken = try JSONDecoder().decode(SshMachine.self, from: Data(#"{"name":"box","target":"root@h","connectTimeoutSeconds":"slow"}"#.utf8))
+        #expect(broken.connectTimeoutSeconds == nil)
+    }
+
+    @Test("The connect timeout is part of the identity of a machine, and ssh never gets a value outside 5 to 120")
+    func connectTimeoutEqualityAndRange() {
+        #expect(SshMachine(name: "a", target: "h", connectTimeoutSeconds: 30) != SshMachine(name: "a", target: "h"))
+        #expect(SshMachine(name: "a", target: "h", connectTimeoutSeconds: 30) == SshMachine(name: "a", target: "h", connectTimeoutSeconds: 30))
+        #expect(SshMachine(name: "a", target: "h", connectTimeoutSeconds: 0).effectiveConnectTimeoutSeconds == 5)
+        #expect(SshMachine(name: "a", target: "h", connectTimeoutSeconds: -3).effectiveConnectTimeoutSeconds == 5)
+        #expect(SshMachine(name: "a", target: "h", connectTimeoutSeconds: 500).effectiveConnectTimeoutSeconds == 120)
+        #expect(SshHostPort.sshOptions(connectTimeoutSeconds: 0).contains("ConnectTimeout=5"))
+    }
+
+    @Test("The connect timeout of a machine is what ssh is given, by every kind of call")
+    func connectTimeoutArguments() {
+        #expect(SshHostPort.sshOptions(connectTimeoutSeconds: 60) == [
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=60",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+        ])
+
+        let bridge = SshHostPort.bridgeArguments(target: "root@h", nodePath: "node", remoteHome: "/root", connectTimeoutSeconds: 60)
+        #expect(bridge.contains("ConnectTimeout=60"))
+        #expect(!bridge.contains("ConnectTimeout=10"))
+        #expect(SshHostPort.bridgeArguments(target: "root@h", nodePath: "node", remoteHome: "/root").contains("ConnectTimeout=10"))
+
+        let slow = SshMachine(name: "box", target: "root@h", connectTimeoutSeconds: 60)
+        #expect(SshHostPort.reachabilityConnectTimeout(of: slow) == 60)
+        #expect(SshHostPort.reachabilityArguments(target: "root@h", connectTimeoutSeconds: 60).contains("ConnectTimeout=60"))
+    }
+
+    @Test("A command on a machine runs ssh with the connect timeout of that machine")
+    func execPassesConnectTimeout() async throws {
+        // A stand-in for ssh that prints the arguments it was started with.
+        let script = NSTemporaryDirectory() + "fake-ssh-\(UUID().uuidString).sh"
+        try Data("#!/bin/sh\nprintf '%s\\n' \"$@\"\n".utf8).write(to: URL(fileURLWithPath: script))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+        defer { try? FileManager.default.removeItem(atPath: script) }
+
+        let machines = [
+            SshMachine(name: "plain", target: "root@a"),
+            SshMachine(name: "slow", target: "root@b", connectTimeoutSeconds: 60),
+        ]
+        let port = SshHostPort(sshPath: script, machines: { machines })
+
+        let plain = try await port.exec(name: "plain", command: "true", timeout: 20)
+        #expect(plain.stdout.split(separator: "\n").contains("ConnectTimeout=10"))
+        let slow = try await port.exec(name: "slow", command: "true", timeout: 20)
+        #expect(slow.stdout.split(separator: "\n").contains("ConnectTimeout=60"))
+        #expect(!slow.stdout.split(separator: "\n").contains("ConnectTimeout=10"))
+        #expect(await port.profile(for: "slow")?.connectTimeoutSeconds == 60)
+        #expect(await port.profile(for: "plain")?.connectTimeoutSeconds == nil)
+    }
+
+    @Test("Every process timeout of a machine grows with its connect timeout, so ssh gives up first")
+    func processTimeoutGrows() {
+        let slow = SshMachine(name: "box", target: "root@h", connectTimeoutSeconds: 60)
+        // The 20 second probe had 10 seconds beyond the default connect timeout.
+        #expect(slow.processTimeout(20) == 70)
+        #expect(slow.processTimeout(20) >= TimeInterval(slow.effectiveConnectTimeoutSeconds) + 10)
+        #expect(slow.processTimeout(60) == 110)
+        #expect(slow.processTimeout(600) == 650)
+        #expect(SshMachine(name: "b", target: "h", connectTimeoutSeconds: 120).processTimeout(20) == 130)
+        #expect(SshMachine(name: "b", target: "h", connectTimeoutSeconds: 30).processTimeout(20) > SshMachine(name: "b", target: "h", connectTimeoutSeconds: 20).processTimeout(20))
+
+        // A shorter connect timeout never shortens the process.
+        #expect(SshMachine(name: "b", target: "h", connectTimeoutSeconds: 5).processTimeout(20) == 20)
+
+        // The check keeps its few seconds beyond the connect timeout, and the
+        // bridge its hello timeout beyond it.
+        #expect(SshHostPort.reachabilityProcessTimeout(connectTimeoutSeconds: 60) == 65)
+        #expect(SshMachine.processTimeout(BoxdMachineSupervisor.helloTimeoutSeconds, connectTimeoutSeconds: nil) == 60)
+        #expect(SshMachine.processTimeout(BoxdMachineSupervisor.helloTimeoutSeconds, connectTimeoutSeconds: 120) == 170)
+    }
+
     // MARK: - Router
 
     @Test("The router sends ssh machines to ssh and everything else to boxd")
