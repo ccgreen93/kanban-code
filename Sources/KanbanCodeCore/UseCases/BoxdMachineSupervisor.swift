@@ -73,6 +73,8 @@ public actor BoxdMachineSupervisor: RemoteMachineControl {
     public static let defaultRemoteHome = "/home/boxd"
     /// Node on a boxd machine.
     public static let defaultNodePath = "/usr/local/bin/node"
+    /// How long a bridge gets to say hello after its process starts.
+    static let helloTimeoutSeconds: TimeInterval = 60
 
     private struct MachineRuntime {
         var bridge: BoxdBridge?
@@ -1264,7 +1266,10 @@ public actor BoxdMachineSupervisor: RemoteMachineControl {
         let bridge = BoxdBridge(
             machineName: machineName,
             channel: try await boxd.bridgeChannel(name: machineName, remoteHome: remoteHome))
-        try await bridge.start()
+        // The hello also waits for ssh to connect, so a machine that is given
+        // longer to connect is given longer to say hello.
+        let connectTimeout = await boxd.hostProfile(name: machineName)?.connectTimeoutSeconds
+        try await bridge.start(helloTimeout: .seconds(SshMachine.processTimeout(Self.helloTimeoutSeconds, connectTimeoutSeconds: connectTimeout)))
         runtime.bridge = bridge
         runtime.reconnectAttempts = 0
         if let home = await bridge.remoteHome, !home.isEmpty, !home.hasSuffix("/.kanban-code"), home != runtime.remoteHome {
