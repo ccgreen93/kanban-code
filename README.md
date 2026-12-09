@@ -38,7 +38,7 @@ Kanban Code combines the lessons learned from [claude-resume](https://github.com
 This is Chris's fork of [langwatch/kanban-code](https://github.com/langwatch/kanban-code). The `main` branch mirrors upstream; `cg-main` carries the changes below. Upstream features are documented in the sections that follow and are not repeated here.
 
 **Board and layout**
-- **Triage view**: a queue of the cards waiting on you, with the last message shown on the focused card. An opened card shows its History (questions answered with buttons) on the right; `t` flips to the terminal, and a setting turns this off. See [`docs/triage-view.md`](docs/triage-view.md).
+- **Triage view**: a queue of the cards waiting on you, with the last message shown on the focused card. An opened card shows its History (questions answered with buttons) on the right; `t` opens the focused card on its terminal, and a setting turns this off. See [`docs/triage-view.md`](docs/triage-view.md).
 - **Strict or free card placement**: toolbar toggle. Free placement lets cards drop into any column, including empty ones; the list view follows the board's column setting.
 - **Customisable column order and visibility**.
 - **Agents section beside the board**, with a left toolbar button to show or hide the Agents & Channels rail.

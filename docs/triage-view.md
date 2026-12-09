@@ -140,7 +140,7 @@ SwiftUI.
 | Reply | `r`, or type in the composer; `⌘⏎` sends | same path as `ConversationViews.send`: dispatch `.addQueuedPrompt(..., placement: .back)` then `.sendQueuedPrompt` with `humanWrittenAt: .now` |
 | Answer an attention option | `1`…`9` for options in order | `AppServices.resolveAttention(id, option, nil, false)`. Requests with `requiresBiometry` or a `vault` / `unseal` payload **do not** resolve inline: the button opens the existing `AttentionDetailSheet` (`.kanbanCodeShowAttention`) |
 | Open card | `⏎` / `o` | `.selectCard(cardId:)`; opens the inspector |
-| Terminal / History | `t` | flips the open card's inspector between History and Terminal; the terminal then takes the keyboard (click out or switch card to get the Triage keys back) |
+| Terminal / History | `t` | opens the focused card on its Terminal; on the card already open, flips its inspector between History and Terminal. The terminal then takes the keyboard (click out or switch card to get the Triage keys back). After `t`, cards keep opening on the Terminal until `t` flips back to History or `⏎` opens a card |
 | Open in expanded mode | `⇧⏎` | select the card, then switch to List mode |
 | Snooze | `s` (15 m), `⇧S` (menu: 1 h / until it changes / tomorrow 9 am) | `.snoozeTriage(cardId:snooze:)` (new) |
 | Archive | `⌘⇧A` | the existing `archiveCard` with its confirmation |

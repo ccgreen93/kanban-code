@@ -47,8 +47,9 @@ struct TriageView: View {
     var onOpen: (String) -> Void
     /// Selects the card and switches to expanded (List) mode.
     var onOpenExpanded: (String) -> Void
-    /// Flips the open card between History and Terminal (`t`).
-    var onShowTerminal: () -> Void
+    /// `t`: opens the focused card on its terminal, or flips the open card
+    /// between History and Terminal.
+    var onShowTerminal: (String?) -> Void
     /// Archives the card, after the usual confirmation.
     var onArchive: (String) -> Void
 
@@ -455,7 +456,7 @@ struct TriageView: View {
             return true
         case "t":
             guard !shift, !isRepeat else { return true }
-            onShowTerminal()
+            onShowTerminal(focus)
             return true
         case "r":
             guard focus != nil, !isRepeat else { return true }
