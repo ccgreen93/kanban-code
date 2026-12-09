@@ -200,7 +200,10 @@ enum DetailTab: String, CaseIterable {
         return tabs
     }
 
-    static func initialTab(for card: KanbanCodeCard) -> DetailTab {
+    /// `historyFirst` is the Triage pane: a card with a session opens on its
+    /// conversation, where questions have buttons, not on the raw terminal.
+    static func initialTab(for card: KanbanCodeCard, historyFirst: Bool = false) -> DetailTab {
+        if historyFirst, card.link.tmuxLink != nil || card.link.sessionLink != nil { return .history }
         if card.link.tmuxLink != nil { return .terminal }
         if card.link.sessionLink != nil { return .terminal }
         if card.link.issueLink != nil { return .issue }
@@ -209,6 +212,9 @@ enum DetailTab: String, CaseIterable {
         return .terminal
     }
 }
+
+/// Settings key: Triage shows a card's History, not its Terminal (default on).
+let triageHistoryKey = "triage.historyOnRight"
 
 /// Button style that provides hover (brighten) and press (dim + scale) feedback
 /// for custom-styled plain buttons.

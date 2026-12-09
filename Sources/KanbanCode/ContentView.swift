@@ -117,6 +117,7 @@ struct ContentView: View {
     /// Triage snoozes (`TriageSnoozeStorage`), restored at launch.
     @AppStorage("triage.snoozes") var triageSnoozesRaw = ""
     @State var triageKeys = TriageKeyRouter()
+    @AppStorage(triageHistoryKey) var triageHistory = true
     @State var showProcessManager = false
     @AppStorage("killTmuxOnQuit") var killTmuxOnQuit = true
     @AppStorage("uiTextSize") var uiTextSize: Int = 1
@@ -433,6 +434,16 @@ struct ContentView: View {
                 isExpandedDetail = true
                 boardViewModeRaw = BoardViewMode.list.rawValue
             },
+            onShowTerminal: {
+                // `t`: flip the open card between its History and its terminal.
+                guard store.state.selectedCard != nil else { return }
+                if detailTab == .terminal {
+                    detailTab = .history
+                } else {
+                    detailTab = .terminal
+                    shouldFocusTerminal = true
+                }
+            },
             onArchive: { cardId in
                 guard store.state.links[cardId] != nil else { return }
                 presentArchiveDialog(cardId: cardId)
@@ -630,6 +641,7 @@ struct ContentView: View {
             card: card,
             sessionStore: assistantRegistry.store(for: card.link.effectiveAssistant) ?? store.sessionStore,
             selectedTab: $detailTab,
+            historyFirst: triageHistory && !isExpandedDetail && lastBoard == .triage,
             pendingTerminalSession: $pendingTerminalSession,
             onResume: {
                 if card.link.sessionLink != nil {
@@ -879,11 +891,11 @@ struct ContentView: View {
                 }
                 if let cardId = store.state.selectedCardId,
                    let card = store.state.cards.first(where: { $0.id == cardId }) {
-                    detailTab = DetailTab.initialTab(for: card)
+                    let fromTriage = !isExpandedDetail && lastBoard == .triage
+                    detailTab = DetailTab.initialTab(for: card, historyFirst: triageHistory && fromTriage)
                     // Auto-focus terminal on any card switch (not just click).
                     // Covers Cmd+K, arrow nav, notification taps, url deep-links.
                     // Not from Triage: its keys need the keyboard to stay.
-                    let fromTriage = !isExpandedDetail && lastBoard == .triage
                     if card.link.tmuxLink != nil && !fromTriage {
                         shouldFocusTerminal = true
                     }
