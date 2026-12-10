@@ -91,27 +91,77 @@ enum ConversationActions {
 // MARK: - Drafts
 
 /// What is typed in each conversation's composer, kept while the human
-/// switches views, and where an image dropped on the window goes while a
-/// conversation is open.
+/// switches views and across app restarts, and where an image dropped on
+/// the window goes while a conversation is open. Each draft is a file in
+/// ~/.kanban-code/conversation-drafts, written shortly after the last
+/// keystroke and removed when the draft is sent or emptied.
 @MainActor @Observable
 final class ConversationDrafts {
     static let shared = ConversationDrafts()
 
-    struct Draft: Equatable {
+    struct Draft: Equatable, Codable {
         var text = ""
         var images: [Data] = []
     }
 
     private var drafts: [String: Draft] = [:]
+    @ObservationIgnored private var loaded: Set<String> = []
+    @ObservationIgnored private var pendingSaves: [String: Task<Void, Never>] = [:]
 
     private static func key(_ cardId: String, _ conversationId: String) -> String { cardId + "/" + conversationId }
 
+    private nonisolated static let dirPath: String = {
+        let dir = (NSHomeDirectory() as NSString).appendingPathComponent(".kanban-code/conversation-drafts")
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    private nonisolated static func path(for key: String) -> String {
+        let name = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_"))) ?? key
+        return (dirPath as NSString).appendingPathComponent(name + ".json")
+    }
+
     func draft(cardId: String, conversationId: String) -> Draft {
-        drafts[Self.key(cardId, conversationId)] ?? Draft()
+        let key = Self.key(cardId, conversationId)
+        if !loaded.contains(key) {
+            loaded.insert(key)
+            if drafts[key] == nil,
+               let data = FileManager.default.contents(atPath: Self.path(for: key)),
+               let saved = try? JSONDecoder().decode(Draft.self, from: data),
+               saved != Draft() {
+                drafts[key] = saved
+            }
+        }
+        return drafts[key] ?? Draft()
     }
 
     func set(_ draft: Draft, cardId: String, conversationId: String) {
-        drafts[Self.key(cardId, conversationId)] = draft == Draft() ? nil : draft
+        let key = Self.key(cardId, conversationId)
+        loaded.insert(key)
+        let value: Draft? = draft == Draft() ? nil : draft
+        drafts[key] = value
+        scheduleSave(key: key, draft: value)
+    }
+
+    /// Writes the draft 300 ms after the last change, off the main thread;
+    /// an empty draft removes its file at once.
+    private func scheduleSave(key: String, draft: Draft?) {
+        pendingSaves[key]?.cancel()
+        let path = Self.path(for: key)
+        guard let draft else {
+            pendingSaves[key] = nil
+            Task.detached(priority: .utility) { try? FileManager.default.removeItem(atPath: path) }
+            return
+        }
+        pendingSaves[key] = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await Task.detached(priority: .utility) {
+                if let data = try? JSONEncoder().encode(draft) {
+                    try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+                }
+            }.value
+        }
     }
 
     /// Adds an image at the end of the text, with its `[Image #N]` marker,
@@ -134,6 +184,7 @@ struct SidebarConversationRows: View {
     let conversations: [RemoteConversation]
     let openId: String?
     let isCardSelected: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ForEach(conversations.filter { !$0.archived }) { conversation in
@@ -144,7 +195,12 @@ struct SidebarConversationRows: View {
                     .foregroundStyle(.tertiary)
                 Text(conversation.displayTitle)
                     .font(.app(.caption, weight: conversation.unread ? .semibold : .regular))
-                    .foregroundStyle(conversation.title == nil ? .secondary : .primary)
+                    // Weight alone barely shows in dark mode, so there read rows also step back in color.
+                    .foregroundStyle(
+                        colorScheme == .dark
+                            ? (conversation.unread || selected ? .primary : .secondary)
+                            : (conversation.title == nil ? .secondary : .primary)
+                    )
                     .lineLimit(1)
                 Spacer(minLength: 4)
             }
@@ -543,9 +599,10 @@ struct ConversationChatView: View {
             }
             .buttonStyle(.borderless)
             .font(.app(.caption))
-            Button("Archive") {
-                ConversationActions.update(cardId: card.id, conversationId: conversation.id, .init(archived: true))
-                ConversationActions.open(cardId: card.id, conversationId: nil)
+            Button(conversation.archived ? "Unarchive" : "Archive") {
+                let archive = !conversation.archived
+                ConversationActions.update(cardId: card.id, conversationId: conversation.id, .init(archived: archive))
+                if archive { ConversationActions.open(cardId: card.id, conversationId: nil) }
             }
             .buttonStyle(.borderless)
             .font(.app(.caption))

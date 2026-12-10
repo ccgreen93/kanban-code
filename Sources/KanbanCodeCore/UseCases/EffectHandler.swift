@@ -18,6 +18,7 @@ public actor EffectHandler {
     private let humanMessageLog: HumanMessageLog
     private let conversationStore: ConversationStore
     private let remoteMachines: (any RemoteMachineControl)?
+    private let knownMachines: KnownMachinesStore
     /// The channels home when it is another master: channel writes go there.
     private var channelsHome: (@Sendable () async -> ChannelsHomeRoute?)?
 
@@ -41,6 +42,26 @@ public actor EffectHandler {
         } catch {
             guard await remoteMachines?.reconnectIfRunning(machineName: machineName) == true else { throw error }
             try await tmuxAdapter?.createSession(name: name, path: path, command: nil)
+        }
+    }
+
+    /// Sends `/rename <title>` to a live rush host. A stopped host, or one
+    /// on a machine that is not connected, is left alone: it takes the
+    /// title from `--name` when Kanban starts it again.
+    private func renameRushSession(sessionName: String, title: String) async {
+        guard let rushId = RushSessionName.rushId(fromName: sessionName),
+              let command = RushSessionTitle.renameCommand(title),
+              let routing = tmuxAdapter as? RoutingTmuxAdapter,
+              let rush = try? routing.rush(forSession: sessionName)
+        else { return }
+        await acquireSend(sessionName)
+        defer { releaseSend(sessionName) }
+        do {
+            guard let info = try await rush.info(id: rushId), info.alive else { return }
+            try await rush.send(id: rushId, text: command)
+            KanbanCodeLog.info("effect", "Renamed \(sessionName) to the card title")
+        } catch {
+            KanbanCodeLog.warn("effect", "renameRushSession \(sessionName) failed: \(error)")
         }
     }
 
@@ -116,6 +137,7 @@ public actor EffectHandler {
         self.humanMessageLog = humanMessageLog ?? HumanMessageLog()
         self.conversationStore = conversationStore ?? ConversationStore()
         self.remoteMachines = remoteMachines
+        self.knownMachines = KnownMachinesStore(basePath: coordinationStore.basePath)
     }
 
     public func execute(_ effect: Effect, dispatch: @MainActor @Sendable (Action) -> Void) async {
@@ -215,6 +237,9 @@ public actor EffectHandler {
 
         case .updateSessionIndex(let sessionId, let name):
             try? SessionIndexReader.updateSummary(sessionId: sessionId, summary: name)
+
+        case .renameRushSession(let sessionName, let title):
+            await renameRushSession(sessionName: sessionName, title: title)
 
         case .moveSessionFile(let cardId, let sessionId, let oldPath, let newProjectPath):
             do {
@@ -414,6 +439,13 @@ public actor EffectHandler {
             } catch {
                 KanbanCodeLog.warn("effect", "sendChannelMessageToDisk failed: \(error)")
                 await dispatch(.setError("Failed to send: \(error.localizedDescription)"))
+            }
+
+        case .persistKnownMachineNames(let names):
+            do {
+                try knownMachines.write(names)
+            } catch {
+                KanbanCodeLog.warn("effect", "persistKnownMachineNames failed: \(error)")
             }
 
         case .loadChannelReadState:

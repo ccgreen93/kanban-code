@@ -91,6 +91,7 @@ public enum LinkSync {
     public static func copyOwned(from src: Link, to dst: inout Link) {
         dst.projectPath = src.projectPath
         dst.source = src.source
+        dst.origin = src.origin
         dst.createdAt = src.createdAt
         dst.lastActivity = src.lastActivity
         dst.sessionLink = src.sessionLink
@@ -118,6 +119,7 @@ public enum LinkSync {
     public static func ownedEqual(_ a: Link, _ b: Link) -> Bool {
         a.projectPath == b.projectPath
             && a.source == b.source
+            && a.origin == b.origin
             && a.createdAt == b.createdAt
             && a.lastActivity == b.lastActivity
             && a.sessionLink == b.sessionLink
@@ -142,7 +144,7 @@ public enum LinkSync {
     /// exactly one of them, so a new field cannot silently skip sync.
     static var sharedFieldNames: Set<String> { Set(sharedFields.map(\.name)) }
     static let ownedFieldNames: Set<String> = [
-        "projectPath", "source", "createdAt", "lastActivity", "sessionLink", "tmuxLink", "worktreeLink",
+        "projectPath", "source", "origin", "createdAt", "lastActivity", "sessionLink", "tmuxLink", "worktreeLink",
         "queuedPrompts", "pendingGate", "gateAllowances", "discoveredBranches", "discoveredRepos", "isRemote", "remote", "apiServiceId",
         "isLaunching", "launchedAt", "headless", "ownerMachine", "migrating",
     ]
@@ -553,6 +555,12 @@ extension Reducer {
                   let tmux = link.tmuxLink else { continue }
             effects.append(.killTmuxSessions(tmux.allSessionNames))
             effects.append(.cleanupTerminalCache(sessionNames: tmux.allSessionNames))
+        }
+        // A card this master runs, renamed on another master: its session
+        // takes the new title here.
+        for id in outcome.changedIds.sorted() {
+            guard let link = state.links[id], let previous = before[id], previous.name != link.name else { continue }
+            effects += RushSessionTitle.reduce(state: state, before: previous, after: link)
         }
         for link in outcome.deletedOwned {
             state.deletedCardIds.insert(link.id)

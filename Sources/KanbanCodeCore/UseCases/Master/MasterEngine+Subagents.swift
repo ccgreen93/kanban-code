@@ -584,6 +584,10 @@ extension MasterEngine {
     /// runs from the project root. Returns the new card's id.
     @discardableResult
     public func forkCard(cardId: String, keepWorktree: Bool = false) async throws -> String {
+        if let owner = await ownerClient(forCard: cardId) {
+            // The transcript lives on the master that owns the card.
+            return try await owner.fork(cardId: cardId, keepWorktree: keepWorktree).id
+        }
         guard let link = store.state.links[cardId] else { throw MasterPeerError.unknownCard(cardId) }
         guard let sessionPath = link.sessionLink?.sessionPath else {
             throw MasterPeerError.failed("card \(cardId) has no conversation to fork")
@@ -613,6 +617,7 @@ extension MasterEngine {
             column: .waiting,
             lastActivity: link.lastActivity,
             source: .manual,
+            origin: link.origin,
             parentCardId: link.parentCardId,
             modelOverride: link.modelOverride,
             selfCompactContextThresholdTokens: link.selfCompactContextThresholdTokens,
@@ -676,6 +681,7 @@ extension MasterEngine {
             projectPath: template.projectPath,
             column: .inProgress,
             source: .manual,
+            origin: .agent,
             promptBody: prompt,
             parentCardId: owner.id,
             modelOverride: model,
