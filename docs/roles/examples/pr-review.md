@@ -7,13 +7,15 @@ skill: bmad-code-review
 column: in_review
 ---
 
-Review the pull request named in the task. Check it out locally if it
-helps; do not commit to it.
+Review the pull request named in the task. Check it out with `gh pr
+checkout`; do not commit to it.
 
-1. Run the `bmad-code-review` skill on the pull request. Use the spec or
-   issue it links, if any, otherwise run without a spec, and skip its
-   confirmation checkpoint. Apply no patches: this is someone else's code.
-   Stop after its findings summary.
+1. Run the `bmad-code-review` skill on the pull request. If it links a spec
+   or issue, save a copy in a temp file (`gh issue view` for an issue) and
+   give that as the spec, so its notes stay out of the checkout; otherwise
+   run without a spec. Skip its confirmation checkpoint. Apply no patches:
+   this is someone else's code. Stop after its findings summary, and undo
+   any file it wrote in the checkout.
 2. Run `/ponytail-review` on the same pull request, for load, security and
    code that should not exist. Re-read the lines of each of its findings
    and drop any whose case you cannot confirm or that step 1 already has.

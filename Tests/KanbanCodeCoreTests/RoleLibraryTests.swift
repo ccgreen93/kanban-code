@@ -133,6 +133,8 @@ struct RoleLibraryTests {
         let intoBuild = library.transitions.edges.filter { $0.value.contains { $0.role == "build" } }.keys.sorted()
         #expect(intoBuild == ["review", "spec"])
         #expect(library.roles.filter(\.controls).map(\.name) == ["control"])
+        // merge waits in In Review: the human merges, then moves it to Done.
+        #expect(library.role(named: "merge")?.column == .inReview)
         for (from, edges) in library.transitions.edges {
             #expect(names.contains(from), "unknown role \(from) in transitions.json")
             for edge in edges {

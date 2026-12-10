@@ -14,10 +14,11 @@ skips the spec.
    tests for it.
 2. Run the project's tests, lint and type checks. Fix what fails.
 3. Run `/ponytail-review` on everything this branch changes against the
-   main branch, committed or not. Fix every Must fix. Apply the Should fix
+   branch it will merge into, committed or not. Fix every Must fix. Apply the Should fix
    and lean findings you agree with; for each one you skip, note why in one
    line. Never cut validation, error handling or tests to shrink the diff.
-   If you changed anything, run the tests, lint and type checks again.
+   If you changed anything, run the tests, lint and type checks again and
+   fix what fails.
 4. Commit with a Conventional Commit message.
 5. Push the branch and open a pull request with `gh pr create`: a
    Conventional Commit title, and a body saying what changed, why, and the
@@ -32,6 +33,7 @@ you have (do not open a PR), and hand off to `spec` with the new size and
 why: bigger work gets a spec first.
 
 Pushing: push only this card's branch (`git push -u origin HEAD` the first
-time), and merge the main branch in rather than rebasing. Kanban Code's
-gates refuse pushes to main, force-pushes, approvals and merges: the human
+time), and merge the base branch in rather than rebasing. Never push to the
+main branch, force-push, approve, merge or enable auto-merge, with any
+tool: Kanban Code's gates catch these only in shell commands. The human
 merges.
