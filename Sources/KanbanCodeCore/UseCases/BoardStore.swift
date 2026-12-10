@@ -806,6 +806,9 @@ public enum Action: Sendable {
     /// Give a card a role (or none) without a hand-off: its model and effort
     /// follow the role from the next launch or resume.
     case setCardRole(cardId: String, role: Role?)
+    /// What the launch dialog picked for the card it starts (role name,
+    /// assistant, model, effort), kept on the card so resumes reuse them.
+    case setCardLaunchChoices(cardId: String, role: String?, assistant: CodingAssistant, model: String?, effort: String?)
     /// Record a finished role stage and switch the card to the next role,
     /// ready for the fresh session `MasterEngine.handOffRole` starts.
     case applyRoleHandoff(cardId: String, next: Role, summary: String?)
@@ -1544,6 +1547,19 @@ public enum Reducer {
                 link.modelOverride = role.model
                 link.effortOverride = link.effectiveAssistant.supportsEffort ? role.effort : nil
             }
+            link.updatedAt = .now
+            state.links[cardId] = link
+            return [.upsertLink(link)]
+
+        case .setCardLaunchChoices(let cardId, let role, let assistant, let model, let effort):
+            guard var link = state.links[cardId] else { return [] }
+            let before = link
+            link.role = role
+            // A card with a session keeps its assistant: switching is a migration.
+            if link.sessionLink == nil, assistant != link.effectiveAssistant { link.assistant = assistant }
+            link.modelOverride = model
+            link.effortOverride = link.effectiveAssistant.supportsEffort ? effort : nil
+            guard link != before else { return [] }
             link.updatedAt = .now
             state.links[cardId] = link
             return [.upsertLink(link)]
