@@ -145,7 +145,7 @@ public enum LinkSync {
     static var sharedFieldNames: Set<String> { Set(sharedFields.map(\.name)) }
     static let ownedFieldNames: Set<String> = [
         "projectPath", "source", "origin", "createdAt", "lastActivity", "sessionLink", "tmuxLink", "worktreeLink",
-        "queuedPrompts", "pendingGate", "gateAllowances", "discoveredBranches", "discoveredRepos", "isRemote", "remote", "apiServiceId",
+        "startedByCardId", "queuedPrompts", "pendingGate", "gateAllowances", "discoveredBranches", "discoveredRepos", "isRemote", "remote", "apiServiceId",
         "isLaunching", "launchedAt", "headless", "ownerMachine", "migrating",
     ]
     /// Per-machine fields that never travel, plus the sync metadata.

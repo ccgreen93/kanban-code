@@ -325,6 +325,7 @@ extension MasterEngine {
             projectPath: projectPath,
             column: backlog ? .backlog : .inProgress,
             source: .manual,
+            origin: .agent,
             promptBody: prompt,
             modelOverride: request.model ?? role?.model,
             assistant: assistant,
