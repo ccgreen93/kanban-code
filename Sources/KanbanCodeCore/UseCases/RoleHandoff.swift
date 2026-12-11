@@ -117,35 +117,73 @@ public enum RoleHandoff {
         return link
     }
 
-    /// Puts the pull requests a finished stage worked on onto the card. Its
-    /// session is about to be unlinked and the periodic discovery only reads
-    /// the live one, so this is the last chance to see them. Pushed branches
-    /// are matched to their pull requests by the next GitHub refresh.
-    public static func attachWork(of sessionPath: String, assistant: CodingAssistant, to link: Link) async -> Link {
-        let prs: [JsonlParser.DiscoveredPR]
-        let branches: [JsonlParser.DiscoveredBranch]
+    /// What a finished stage worked on, read from its transcript.
+    public struct Work: Sendable, Equatable {
+        /// Pull requests the session recorded, each with a URL naming its repository.
+        public var prs: [PRLink]
+        /// Branches the session pushed after `branchesAfter`.
+        public var branches: [JsonlParser.DiscoveredBranch]
+        /// The card's branch watermark when the transcript was read.
+        public var branchesAfter: Int?
+
+        public init(prs: [PRLink] = [], branches: [JsonlParser.DiscoveredBranch] = [], branchesAfter: Int? = nil) {
+            self.prs = prs
+            self.branches = branches
+            self.branchesAfter = branchesAfter
+        }
+    }
+
+    /// Puts the work of the session `outgoing` ran (the card as it was before
+    /// its hand-off) onto the card in `store`. That session is about to be
+    /// unlinked and the periodic discovery reads only the live one, so this is
+    /// the last chance to see it. Pushed branches are matched to their pull
+    /// requests by the next GitHub refresh.
+    @MainActor
+    public static func carryOverWork(of outgoing: Link, into store: BoardStore) async {
+        guard let path = outgoing.sessionLink?.sessionPath else { return }
+        let work = await readWork(
+            of: path, assistant: outgoing.effectiveAssistant,
+            branchesAfter: outgoing.manualOverrides.branchWatermark)
+        guard !work.prs.isEmpty || !work.branches.isEmpty else { return }
+        KanbanCodeLog.info("roles", "Hand-off card=\(outgoing.id.prefix(12)) keeps prs=\(work.prs.map(\.number)) branches=\(work.branches.map(\.branch))")
+        store.dispatch(.attachHandoffWork(cardId: outgoing.id, work: work))
+    }
+
+    /// Reads the pull requests and pushed branches in a session's transcript.
+    /// Like the periodic discovery, only branches are read for Codex.
+    public static func readWork(of sessionPath: String, assistant: CodingAssistant, branchesAfter watermark: Int?) async -> Work {
         if assistant == .codex {
-            prs = []
-            branches = (try? await CodexSessionParser.extractPushedBranches(from: sessionPath)) ?? []
-        } else {
-            prs = (try? await JsonlParser.extractLinkedPRs(from: sessionPath)) ?? []
-            branches = (try? await JsonlParser.extractPushedBranches(from: sessionPath)) ?? []
+            let branches = (try? await CodexSessionParser.extractPushedBranches(from: sessionPath, startOffset: watermark)) ?? []
+            return Work(branches: branches, branchesAfter: watermark)
         }
+        async let linked = JsonlParser.extractLinkedPRs(from: sessionPath)
+        async let pushed = JsonlParser.extractPushedBranches(from: sessionPath, startOffset: watermark)
+        let prs = ((try? await linked) ?? []).compactMap { pr -> PRLink? in
+            let link = PRLink(number: pr.number, url: pr.url ?? pr.repository.map { "https://github.com/\($0)/pull/\(pr.number)" })
+            // Without a repository there is no telling which one the number is in.
+            return link.repoKey == nil ? nil : link
+        }
+        return Work(prs: prs, branches: (try? await pushed) ?? [], branchesAfter: watermark)
+    }
+
+    /// `link` with `work` added, minus the pull requests the human dismissed.
+    /// Branches are left off if branch discovery was turned off by hand or the
+    /// watermark moved since the transcript was read.
+    public static func attach(_ work: Work, to link: Link) -> Link {
         var link = link
-        // Without a URL there is no telling which repository the number is in.
-        for pr in prs where pr.url != nil
-            && !link.manualOverrides.isPRDismissed(pr.number)
+        for pr in work.prs where !link.manualOverrides.isPRDismissed(pr.number)
             && !link.prLinks.contains(where: { $0.number == pr.number }) {
-            link.prLinks.append(PRLink(number: pr.number, url: pr.url))
+            link.prLinks.append(pr)
         }
-        if !link.manualOverrides.isBranchDiscoveryBlocked {
-            for found in branches {
-                if link.discoveredBranches?.contains(found.branch) != true {
-                    link.discoveredBranches = (link.discoveredBranches ?? []) + [found.branch]
-                }
-                if let repo = found.repoPath, repo != link.projectPath {
-                    link.discoveredRepos = (link.discoveredRepos ?? [:]).merging([found.branch: repo]) { _, new in new }
-                }
+        guard !link.manualOverrides.worktreePath, link.manualOverrides.branchWatermark == work.branchesAfter else {
+            return link
+        }
+        for found in work.branches {
+            if link.discoveredBranches?.contains(found.branch) != true {
+                link.discoveredBranches = (link.discoveredBranches ?? []) + [found.branch]
+            }
+            if let repo = found.repoPath, repo != link.projectPath {
+                link.discoveredRepos = (link.discoveredRepos ?? [:]).merging([found.branch: repo]) { _, new in new }
             }
         }
         return link

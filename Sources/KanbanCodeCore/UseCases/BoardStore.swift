@@ -838,8 +838,8 @@ public enum Action: Sendable {
     /// Record a finished role stage and switch the card to the next role,
     /// ready for the fresh session `MasterEngine.handOffRole` starts.
     case applyRoleHandoff(cardId: String, next: Role, summary: String?)
-    /// The pull requests and branches of a handed-off session, as found on `from`.
-    case attachHandoffWork(cardId: String, from: Link)
+    /// The pull requests and branches of a handed-off session.
+    case attachHandoffWork(cardId: String, work: RoleHandoff.Work)
     /// Hold a command for the human's approval (nil clears the hold).
     case setPendingGate(cardId: String, gate: PendingGate?)
     /// The human's answer to the held command: approved, it may run once.
@@ -1636,19 +1636,14 @@ public enum Reducer {
             state.links[cardId] = updated
             return [.upsertLink(updated)]
 
-        case .attachHandoffWork(let cardId, let found):
-            // Only these fields: the card may have changed while the transcript was read.
-            guard var link = state.links[cardId] else { return [] }
-            let before = link
-            link.prLinks += found.prLinks.filter { pr in
-                !link.manualOverrides.isPRDismissed(pr.number) && !link.prLinks.contains { $0.number == pr.number }
-            }
-            link.discoveredBranches = found.discoveredBranches
-            link.discoveredRepos = found.discoveredRepos
-            guard link != before else { return [] }
-            link.updatedAt = .now
-            state.links[cardId] = link
-            return [.upsertLink(link)]
+        case .attachHandoffWork(let cardId, let work):
+            // Onto the card as it is now: it may have changed while the transcript was read.
+            guard let link = state.links[cardId] else { return [] }
+            var updated = RoleHandoff.attach(work, to: link)
+            guard updated != link else { return [] }
+            updated.updatedAt = .now
+            state.links[cardId] = updated
+            return [.upsertLink(updated)]
 
         case .setPendingGate(let cardId, let gate):
             guard var link = state.links[cardId], link.pendingGate != gate else { return [] }

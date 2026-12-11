@@ -54,11 +54,9 @@ extension MasterEngine {
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard let self else { return }
             if let oldTmux { try? await self.tmux.killSession(name: oldTmux) }
-            // After the kill, so the transcript is complete.
-            if let path = link.sessionLink?.sessionPath, let current = self.store.state.links[cardId] {
-                let found = await RoleHandoff.attachWork(of: path, assistant: link.effectiveAssistant, to: current)
-                self.store.dispatch(.attachHandoffWork(cardId: cardId, from: found))
-            }
+            // After the kill, so the transcript is complete. `link` is the card
+            // before the hand-off: it still has the outgoing session.
+            await RoleHandoff.carryOverWork(of: link, into: self.store)
             self.launch(
                 cardId: cardId,
                 prompt: prompt,
