@@ -196,6 +196,37 @@ struct RoleHandoffTests {
         #expect(state.links["card_1"]?.modelOverride == "opus", "clearing the role keeps the model")
     }
 
+    @Test("the launch dialog's picks land on an unstarted card, once")
+    func launchChoices() {
+        var state = AppState()
+        state.links["card_1"] = card(role: nil, started: false)
+        let picks = Action.setCardLaunchChoices(cardId: "card_1", role: "review", assistant: .claude, model: "sonnet", effort: "medium")
+
+        #expect(!Reducer.reduce(state: &state, action: picks).isEmpty)
+        let link = state.links["card_1"]
+        #expect(link?.role == "review")
+        #expect(link?.modelOverride == "sonnet")
+        #expect(link?.effortOverride == "medium")
+        #expect(Reducer.reduce(state: &state, action: picks).isEmpty, "the same picks write nothing")
+
+        _ = Reducer.reduce(state: &state, action: .setCardLaunchChoices(
+            cardId: "card_1", role: "codex-build", assistant: .codex, model: nil, effort: "high"))
+        #expect(state.links["card_1"]?.assistant == .codex)
+        #expect(state.links["card_1"]?.modelOverride == nil)
+        #expect(state.links["card_1"]?.effortOverride == nil, "codex has no effort")
+    }
+
+    @Test("a card with a session keeps its assistant whatever the launch picks")
+    func launchChoicesKeepSessionAssistant() {
+        var state = AppState()
+        state.links["card_1"] = card()
+        _ = Reducer.reduce(state: &state, action: .setCardLaunchChoices(
+            cardId: "card_1", role: nil, assistant: .codex, model: nil, effort: nil))
+        #expect(state.links["card_1"]?.assistant == .claude)
+        #expect(state.links["card_1"]?.role == nil)
+        #expect(state.links["card_1"]?.modelOverride == nil)
+    }
+
     // MARK: - Reconciler
 
     @Test("the reconciler never links a past role session back onto its card")

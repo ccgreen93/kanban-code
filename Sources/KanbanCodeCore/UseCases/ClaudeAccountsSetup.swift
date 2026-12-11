@@ -26,7 +26,10 @@ public enum ClaudeAccountsSetup {
         let paths = HookManager.claudeSettingsPaths(layout: layout).filter {
             FileManager.default.fileExists(atPath: ($0 as NSString).deletingLastPathComponent)
         }
-        if installingHooks {
+        // Hooks the user removed stay removed (`HookRestorer`'s record).
+        if HookRestorer.recordedOptIn(for: .claude) == false {
+            // Nothing to add.
+        } else if installingHooks {
             for path in paths where !HookManager.isInstalled(for: .claude, settingsPath: path) {
                 guard HookManager.isRewritable(path) else { continue }
                 do {

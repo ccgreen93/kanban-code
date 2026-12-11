@@ -29,10 +29,17 @@ public struct RemoteLaunchRequest: Sendable, Equatable {
     public var machine: String?
     /// The human typed the prompt himself.
     public var human: Bool
+    /// Who asked for the card.
+    public var origin: CardOrigin
+    /// An existing directory the session runs in instead of the project
+    /// checkout; nil for the checkout (or `worktree`).
+    public var cwd: String?
 
     public init(projectPath: String, prompt: String, title: String? = nil, worktree: String? = nil,
                 assistant: CodingAssistant = .claude, model: String? = nil, launch: Bool = true,
-                imagePaths: [String] = [], machine: String? = nil, human: Bool = false) {
+                imagePaths: [String] = [], machine: String? = nil, human: Bool = false,
+                origin: CardOrigin = .human, cwd: String? = nil) {
+        self.cwd = cwd
         self.projectPath = projectPath
         self.prompt = prompt
         self.title = title
@@ -43,6 +50,7 @@ public struct RemoteLaunchRequest: Sendable, Equatable {
         self.imagePaths = imagePaths
         self.machine = machine
         self.human = human
+        self.origin = origin
     }
 }
 

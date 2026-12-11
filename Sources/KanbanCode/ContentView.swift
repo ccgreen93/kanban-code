@@ -22,6 +22,8 @@ struct LaunchConfig: Identifiable {
     let apiServiceId: String?
     let modelOverride: String?
     let effortOverride: String?
+    let role: String?
+    let roleHistory: [RoleStage]
 
     init(
         cardId: String,
@@ -38,7 +40,9 @@ struct LaunchConfig: Identifiable {
         assistant: CodingAssistant = .claude,
         apiServiceId: String? = nil,
         modelOverride: String? = nil,
-        effortOverride: String? = nil
+        effortOverride: String? = nil,
+        role: String? = nil,
+        roleHistory: [RoleStage] = []
     ) {
         self.cardId = cardId
         self.projectPath = projectPath
@@ -55,6 +59,8 @@ struct LaunchConfig: Identifiable {
         self.apiServiceId = apiServiceId
         self.modelOverride = modelOverride
         self.effortOverride = effortOverride
+        self.role = role
+        self.roleHistory = roleHistory
     }
 }
 
@@ -110,6 +116,9 @@ struct ContentView: View {
     @State var showCreateChannel = false
     @State var renameChannelName: String? = nil
     @AppStorage("appearanceMode") var appearanceMode: AppearanceMode = .auto
+    /// The board leaves out the cards agents created (subagents, tasks
+    /// from agents and Laze). Per Mac.
+    @AppStorage("hidesAgentCards") var hidesAgentCards = false
     @AppStorage("boardViewMode") var boardViewModeRaw = BoardViewMode.kanban.rawValue
     /// The board (kanban or triage) shown outside expanded mode, and what
     /// leaving expanded mode returns to.
@@ -537,6 +546,17 @@ struct ContentView: View {
 
     /// Sidebar content for expanded mode — always list view.
     /// Toolbar items only included when sidebar is visible to avoid duplication in window toolbar.
+    /// Shows or hides the cards agents created.
+    private var hideAgentCardsButton: some View {
+        Button { hidesAgentCards.toggle() } label: {
+            Image(systemName: hidesAgentCards ? "person.crop.circle.fill" : "person.crop.circle")
+        }
+        .help(hidesAgentCards
+              ? "Only the cards you created show. Click to show the cards agents created too"
+              : "Hide the cards agents created")
+        .accessibilityIdentifier("hideAgentCards")
+    }
+
     private var sidebarContent: some View {
         sidebarListView
             .toolbar {
@@ -559,6 +579,8 @@ struct ContentView: View {
                             Image(systemName: "number")
                         }
                         .help("New chat channel")
+
+                        hideAgentCardsButton
 
                         Button { Task { await store.reconcile() } } label: {
                             Image(systemName: "arrow.clockwise")
@@ -1092,11 +1114,14 @@ struct ContentView: View {
                     externalSessionWarning: config.isResume
                         ? store.state.cards.first { $0.id == config.cardId }?.externalSessionPresence?.resumeWarning
                         : nil,
+                    enabledAssistants: assistantRegistry.available,
+                    role: config.role,
+                    roleHistory: config.roleHistory,
                     isPresented: Binding(
                         get: { launchConfig != nil },
                         set: { if !$0 { launchConfig = nil } }
                     ),
-                    onLaunch: { editedPrompt, createWorktree, worktreeBranch, runRemotely, skipPermissions, commandOverride, images, selectedServiceId in
+                    onLaunch: { editedPrompt, createWorktree, worktreeBranch, runRemotely, skipPermissions, commandOverride, images, selectedServiceId, choices in
                         let machineChoice = pendingMachineChoice
                         pendingMachineChoice = nil
                         if config.isResume, let target = engine.movePick(
@@ -1106,7 +1131,10 @@ struct ContentView: View {
                             executeResume(cardId: config.cardId, runRemotely: runRemotely, skipPermissions: skipPermissions, commandOverride: commandOverride, assistant: config.assistant, serviceIdOverride: selectedServiceId, modelOverride: config.modelOverride, machineChoice: machineChoice)
                         } else {
                             let wtName: String? = createWorktree ? (worktreeBranch ?? config.worktreeName ?? "") : nil
-                            executeLaunch(cardId: config.cardId, prompt: editedPrompt, projectPath: config.projectPath, worktreeName: wtName, runRemotely: runRemotely, skipPermissions: skipPermissions, commandOverride: commandOverride, images: images, assistant: config.assistant, serviceIdOverride: selectedServiceId, modelOverride: config.modelOverride, machineChoice: machineChoice)
+                            // The card keeps what was picked: the launch reads its
+                            // effort, and resumes reuse all of it.
+                            store.dispatch(.setCardLaunchChoices(cardId: config.cardId, role: choices.role, assistant: choices.assistant, model: choices.model, effort: choices.effort))
+                            executeLaunch(cardId: config.cardId, prompt: editedPrompt, projectPath: config.projectPath, worktreeName: wtName, runRemotely: runRemotely, skipPermissions: skipPermissions, commandOverride: commandOverride, images: images, assistant: choices.assistant, serviceIdOverride: selectedServiceId, modelOverride: choices.model, machineChoice: machineChoice)
                         }
                     },
                     onMachineChoice: { pendingMachineChoice = $0 },
@@ -1139,6 +1167,7 @@ struct ContentView: View {
                 }
             }
             .modifier(AttentionDetailPresenter(store: store))
+            .modifier(ArchivedConversationsPresenter(store: store))
             .sheet(isPresented: $showProcessManager) {
                 ProcessManagerView(
                     store: store,
@@ -1563,16 +1592,18 @@ struct ContentView: View {
                 }
                 registerMemoryDiagnosticsProviders()
                 // A release can need a hook event the installed settings do
-                // not call yet, and without it the board reads the session
-                // wrong until the user opens Settings.
-                for assistant in CodingAssistant.allCases where assistant.supportsHooks && assistant != .claude {
-                    if HookManager.addMissingHooks(for: assistant) {
-                        KanbanCodeLog.info("hooks", "added missing \(assistant.displayName) hooks")
-                    }
-                }
+                // not call yet, and something else can rewrite the settings
+                // without the Kanban hooks: what is missing goes back now
+                // and every few minutes.
+                Self.restoreMissingHooks()
+                Task.detached { await Self.keepHooksInPlace() }
                 // The deployed script can lag the release the same way.
                 if HookManager.refreshHookScript() {
                     KanbanCodeLog.info("hooks", "hook script refreshed to current release")
+                }
+                // LangWatch, when set up here, tags each turn with its conversation.
+                if LangWatchAttributeProvider.install() {
+                    KanbanCodeLog.info("hooks", "LangWatch attribute provider written")
                 }
                 // Claude's hooks in every Claude config folder (accounts),
                 // the vault and permission hooks: the same run as when the
@@ -1791,6 +1822,8 @@ struct ContentView: View {
                         }
                         .help("New chat channel")
 
+                        hideAgentCardsButton
+
                         Button { Task { await store.reconcile() } } label: {
                             Image(systemName: "arrow.clockwise")
                         }
@@ -1935,6 +1968,9 @@ struct ContentView: View {
             .background { shortcutButtons }
         } // detail
         .toolbar(removing: .sidebarToggle)
+        .onChange(of: hidesAgentCards, initial: true) { _, hides in
+            store.dispatch(.setHidesAgentCards(hides))
+        }
         .overlay {
             // Unanimated on purpose. The palette is a keyboard tool reached
             // dozens of times an hour, and a fade and scale on the way in is
@@ -3129,6 +3165,7 @@ struct ContentView: View {
             projectPath: projectPath,
             column: startImmediately ? .inProgress : .backlog,
             source: .manual,
+            origin: .human,
             promptBody: trimmed,
             promptImagePaths: imagePaths,
             agentAt: newTaskAsAgent ? .now : nil
@@ -3168,6 +3205,7 @@ struct ContentView: View {
             projectPath: projectPath,
             column: .inProgress,
             source: .manual,
+            origin: .human,
             promptBody: trimmed,
             promptImagePaths: imagePaths,
             assistant: assistant
@@ -3521,6 +3559,24 @@ struct ContentView: View {
             }
         }
         return out
+    }
+
+    /// Adds back the Kanban entries missing from the settings of the
+    /// assistants whose hooks the user installed.
+    nonisolated static func restoreMissingHooks() {
+        for assistant in CodingAssistant.allCases where assistant.supportsHooks {
+            let restored = HookRestorer.restoreMissingInEveryFolder(for: assistant)
+            if !restored.isEmpty {
+                KanbanCodeLog.info("hooks", "restored \(assistant.displayName) hooks missing from its settings: \(restored.joined(separator: ", "))")
+            }
+        }
+    }
+
+    nonisolated static func keepHooksInPlace() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(120))
+            restoreMissingHooks()
+        }
     }
 
     @MainActor

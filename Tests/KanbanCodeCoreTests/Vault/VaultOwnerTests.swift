@@ -72,11 +72,12 @@ private struct World {
 
     /// What the Mac does when the human approves: unlock, hand over, answer.
     func approve(_ response: VaultResponse, _ option: String = "Approve once", key: (any AgeP256Key)? = nil,
-                 mint: @escaping VaultUnsealer.Mint = { _, _, _ in throw VaultError.invalid("no STS in this test") }) async throws -> VaultResponse {
+                 mint: @escaping VaultUnsealer.Mint = { _, _, _ in throw VaultError.invalid("no STS in this test") },
+                 sso: @escaping AwsSso.Source = AwsSso.unavailable) async throws -> VaultResponse {
         let id = try #require(response.id)
         let request = try #require(approvals.lock.withLock { approvals.raised.first { $0.id == id } })
         if let challenge = request.unseal {
-            let unsealed = try await VaultUnsealer.answer(challenge, key: key ?? mac, mint: mint)
+            let unsealed = try await VaultUnsealer.answer(challenge, key: key ?? mac, mint: mint, sso: sso)
             await broker.deliver(id: id, unsealed: unsealed)
         }
         approvals.answer(id, option)
@@ -370,6 +371,83 @@ struct VaultOwnerTests {
         #expect(throws: Age.AgeError.noMatchingIdentity) { try VaultOwnerSeal.open(try #require(after.sealed), with: phone) }
     }
 
+    @Test func aReEnrolledPhoneDropsItsDeadKeyInTheSameApproval() async throws {
+        let w = try await makeWorld()
+        let dead = SoftwareOwnerKey()
+        let first = await w.broker.enrol(dead.owner("iPhone", .phone), caller: VaultCaller(remoteDevice: "iPhone"))
+        #expect(try await w.approve(first).status == .granted)
+        #expect(try await w.store.owner()?.devices.count == 2)
+
+        // The handle stopped opening: a new key takes the old one's place.
+        let fresh = SoftwareOwnerKey()
+        let deadPrint = dead.owner("iPhone", .phone).fingerprint
+        let macPrint = try #require(try await w.store.owner()?.devices.first { $0.kind == .mac }).fingerprint
+        let asked = await w.broker.enrol(fresh.owner("iPhone", .phone), replacing: [deadPrint, macPrint],
+                                         caller: VaultCaller(remoteDevice: "iPhone"))
+        #expect(asked.status == .pending)
+        let request = try #require(w.approvals.last)
+        #expect(request.unseal?.resealTo.map(\.name) == ["Mac", "Recovery key", "iPhone"])
+        #expect(try await w.approve(asked).status == .granted)
+
+        let owner = try #require(try await w.store.owner())
+        // The Mac key is of another kind and stays; only the dead phone key goes.
+        #expect(owner.recipients.map(\.fingerprint).contains(macPrint))
+        #expect(!owner.recipients.map(\.fingerprint).contains(deadPrint))
+        #expect(owner.devices.count == 2)
+        let s = try #require(try await w.store.secret("ASK"))
+        #expect(try VaultOwnerSeal.open(try #require(s.sealed), with: fresh).value == "ask-value")
+        #expect(throws: Age.AgeError.noMatchingIdentity) { try VaultOwnerSeal.open(try #require(s.sealed), with: dead) }
+    }
+
+    @Test func anOpenRequestCanBeAnsweredByAPhoneEnrolledAfterItWasRaised() async throws {
+        let w = try await makeWorld()
+        let asked = await w.broker.release(VaultReleaseRequest(mode: "run", names: ["ASK"]), caller: card)
+        let id = try #require(asked.id)
+        let phone = SoftwareOwnerKey()
+        let before = try #require(w.approvals.raised.last { $0.id == id }?.unseal)
+        await #expect(throws: Age.AgeError.noMatchingIdentity) { _ = try await VaultUnsealer.answer(before, key: phone) }
+
+        let enrol = await w.broker.enrol(phone.owner("iPhone", .phone), caller: VaultCaller(remoteDevice: "iPhone"))
+        #expect(try await w.approve(enrol).status == .granted)
+
+        // Raised again with the challenge sealed to the new keys.
+        let after = try #require(w.approvals.raised.last { $0.id == id }?.unseal)
+        let unsealed = try await VaultUnsealer.answer(after, key: phone)
+        await w.broker.deliver(id: id, unsealed: unsealed)
+        w.approvals.answer(id, "Approve once")
+        let done = await w.wait(id)
+        #expect(done.status == .granted)
+        #expect(done.values?["ASK"] == "ask-value")
+    }
+
+    @Test func anEnrolNobodyPollsStaysOpenForTheMac() async throws {
+        let w = try await makeWorld()
+        await w.broker.configure(approvalTimeout: 60, abandonAfter: 0.1)
+        let phone = SoftwareOwnerKey()
+        let asked = await w.broker.enrol(phone.owner("iPhone", .phone), caller: VaultCaller(remoteDevice: "iPhone"))
+        #expect(asked.status == .pending)
+        try await Task.sleep(for: .milliseconds(400))
+        // The phone never polls; the Mac answers later.
+        #expect(w.approvals.closed.isEmpty)
+        #expect(try await w.approve(asked).status == .granted)
+        #expect(try await w.store.owner()?.devices.count == 2)
+    }
+
+    @Test func theKeyToReplaceIsTheKeptOneOrTheOnlyOneUnderTheName() {
+        let at = Date()
+        let status = VaultOwnerStatus(active: true, keys: [
+            .init(name: "Mac", kind: "mac", fingerprint: "m", addedAt: at),
+            .init(name: "iPhone", kind: "phone", fingerprint: "old", addedAt: at),
+        ], sealed: 0, plain: 0)
+        #expect(status.keysToReplace(previous: "old", name: "x", kind: .phone, new: "new") == ["old"])
+        #expect(status.keysToReplace(previous: "gone", name: "iPhone", kind: .phone, new: "new") == [])
+        #expect(status.keysToReplace(previous: nil, name: "iPhone", kind: .phone, new: "new") == ["old"])
+        #expect(status.keysToReplace(previous: nil, name: "Mac", kind: .phone, new: "new") == [])
+        var two = status
+        two.keys.append(.init(name: "iPhone", kind: "phone", fingerprint: "other", addedAt: at))
+        #expect(two.keysToReplace(previous: nil, name: "iPhone", kind: .phone, new: "new") == [])
+    }
+
     @Test func changingTheOwnerKeysWithoutEncryptingAgainIsRefused() async throws {
         let w = try await makeWorld()
         let intruder = SoftwareOwnerKey()
@@ -504,6 +582,141 @@ struct VaultDeviceAwsTests {
     private actor Tried {
         var seconds: [Int] = []
         func add(_ s: Int) { seconds.append(s) }
+    }
+}
+
+@Suite("AWS credentials minted from the Mac's SSO sign-in")
+struct VaultSsoAwsTests {
+    static let role = "arn:aws:iam::1:role/OrganizationAccountAccessRole"
+    static let readOnly = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+
+    private func world(_ roles: [String: VaultAwsRole], tier: VaultTier = .judged) async throws -> World {
+        let w = try await makeWorld(activate: false, jev: AllowJev())
+        for (name, role) in roles {
+            try await w.store.upsert(VaultSecret(name: name, value: "", tier: tier, aws: role))
+        }
+        let keys = [w.mac.owner("Mac"), VaultOwnerRecipient(name: "Recovery key", kind: .recovery, publicKey: w.recovery.recipient.text)]
+        #expect(await w.broker.setOwnerKeys(keys, caller: settings, trusted: true).status == .granted)
+        return w
+    }
+
+    private static func credentials(_ id: String, token: String = "sso-token") -> AwsProcessCredentials {
+        AwsProcessCredentials(AccessKeyId: id, SecretAccessKey: "x", SessionToken: token,
+                              Expiration: ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600)))
+    }
+
+    @Test func aProfileMapsToItsSsoProfileAndTheMacHandsItsCredentials() async throws {
+        let w = try await world(["aws:lw-dev": .sso(profile: "lw-dev-sso")])
+        let asked = await w.broker.release(VaultReleaseRequest(mode: "aws", names: ["aws:lw-dev"], command: "kubectl get pods"), caller: card)
+        // Jev allows it, but only the Mac holds the sign-in: a human approves.
+        #expect(asked.status == .pending)
+        let request = try #require(w.approvals.last)
+        #expect(request.vault?.whys == [VaultBroker.ssoWhy])
+        // No device key: the owner confirms, and the Mac's sign-in mints.
+        #expect(!request.needsDeviceKey && request.requiresBiometry)
+        #expect(request.unseal?.awsSso?.first?.role.ssoProfile == "lw-dev-sso")
+        #expect(request.unseal?.aws.isEmpty == true)
+        let asked_ = Asked()
+        let done = try await w.approve(asked, mint: { _, _, _ in throw VaultError.invalid("no role to assume") },
+                                       sso: { profile in await asked_.add(profile); return Self.credentials("ASIASSO") })
+        #expect(done.status == .granted && done.credentials?.AccessKeyId == "ASIASSO")
+        #expect(await asked_.profiles == ["lw-dev-sso"])
+    }
+
+    @Test func aReadOnlyProfileAssumesItsRoleWithTheSessionPolicySignedBySso() async throws {
+        let w = try await world(["aws:lw-prod:read": .sso(profile: "lw-prod-sso", roleArn: Self.role, policyArns: [Self.readOnly])], tier: .ask)
+        let asked = await w.broker.release(VaultReleaseRequest(mode: "aws", names: ["aws:lw-prod:read"]), caller: card)
+        let done = try await w.approve(asked, mint: { key, role, _ in
+            #expect(key.accessKeyId == "ASIASSO" && key.sessionToken == "sso-token")
+            #expect(role.roleArn == Self.role && role.policyArns == [Self.readOnly])
+            return Self.credentials("ASIAREAD", token: "narrowed")
+        }, sso: { _ in Self.credentials("ASIASSO") })
+        #expect(done.credentials?.AccessKeyId == "ASIAREAD")
+    }
+
+    @Test func aNarrowedProfileWithoutARoleNeverHandsTheSsoRoleItself() async throws {
+        let mint = VaultUnsealChallenge.AwsSsoMint(profile: "aws:lw-prod:read",
+                                                   role: .sso(profile: "lw-prod-sso", policyArns: [Self.readOnly]), sessionName: "s")
+        await #expect(throws: AwsSso.SsoError.cannotNarrow("aws:lw-prod:read")) {
+            try await VaultUnsealer.answer(VaultUnsealChallenge(awsSso: [mint]), key: SoftwareOwnerKey(),
+                                           sso: { _ in Self.credentials("ADMIN") })
+        }
+    }
+
+    @Test func thePhoneCannotMintFromSso() async throws {
+        let mint = VaultUnsealChallenge.AwsSsoMint(profile: "aws:lw-dev", role: .sso(profile: "lw-dev-sso"), sessionName: "s")
+        await #expect(throws: AwsSso.SsoError.onlyOnMac) {
+            try await VaultUnsealer.answer(VaultUnsealChallenge(awsSso: [mint]), key: SoftwareOwnerKey())
+        }
+    }
+
+    @Test func anExpiredSignInSaysHowToSignInAgain() throws {
+        let config = """
+        [profile lw-prod-sso]
+        sso_session = langwatch-sso
+        sso_account_id = 1
+        [sso-session langwatch-sso]
+        sso_start_url = https://example.awsapps.com/start
+        """
+        let session = AwsSso.ssoSession(ofProfile: "lw-prod-sso", config: config)
+        #expect(session == "langwatch-sso")
+        #expect(AwsSso.ssoSession(ofProfile: "other", config: config) == nil)
+        for stderr in ["Error loading SSO Token: Token for langwatch-sso does not exist",
+                       "Error when retrieving token from sso: Token has expired and refresh failed",
+                       "The SSO session associated with this profile has expired or is otherwise invalid."] {
+            #expect(throws: AwsSso.SsoError.expired(profile: "lw-prod-sso", session: "langwatch-sso")) {
+                try AwsSso.credentials(exitCode: 255, stdout: "", stderr: stderr, profile: "lw-prod-sso", session: session)
+            }
+        }
+        #expect(AwsSso.SsoError.expired(profile: "lw-prod-sso", session: "langwatch-sso").description
+            == "AWS SSO sign-in on the Mac expired and the browser login did not finish: run aws sso login --sso-session langwatch-sso on the Mac, then approve again")
+        #expect(AwsSso.loginArguments(profile: "lw-prod-sso", session: "langwatch-sso")
+            == ["sso", "login", "--sso-session", "langwatch-sso"])
+        #expect(AwsSso.loginArguments(profile: "legacy-sso", session: nil) == ["sso", "login", "--profile", "legacy-sso"])
+        #expect(throws: AwsSso.SsoError.profileMissing("nope")) {
+            try AwsSso.credentials(exitCode: 253, stdout: "", stderr: "Unable to retrieve credentials: The config profile (nope) could not be found",
+                                   profile: "nope", session: nil)
+        }
+    }
+
+    @Test func exportCredentialsOutputIsRead() throws {
+        let out = #"{"Version": 1, "AccessKeyId": "ASIA1", "SecretAccessKey": "s", "SessionToken": "t", "Expiration": "2026-11-11T05:01:35+00:00"}"#
+        let c = try AwsSso.credentials(exitCode: 0, stdout: out, stderr: "", profile: "p", session: nil)
+        #expect(c.AccessKeyId == "ASIA1" && c.expiresAt != nil)
+        #expect(throws: (any Error).self) { try AwsSso.credentials(exitCode: 0, stdout: "{}", stderr: "", profile: "p", session: nil) }
+        #expect(AwsSso.exportArguments(profile: "p") == ["configure", "export-credentials", "--profile", "p", "--format", "process"])
+    }
+
+    @Test func aRoleStoredBeforeSsoStillDecodes() throws {
+        let old = #"{"sourceSecret":"AWS_KEY","roleArn":"arn:x","policyArns":[],"durationSeconds":3600}"#
+        let role = try JSONDecoder().decode(VaultAwsRole.self, from: Data(old.utf8))
+        #expect(!role.isSso && role.sourceSecret == "AWS_KEY")
+        let sso = try JSONDecoder().decode(VaultAwsRole.self, from: JSONEncoder().encode(VaultAwsRole.sso(profile: "p")))
+        #expect(sso.isSso && sso.sourceSecret.isEmpty)
+    }
+
+    @Test func aDeletedLongLivedKeySaysSo() async throws {
+        let w = try await makeWorld(activate: false, jev: AllowJev())
+        try await w.store.upsert(VaultSecret(name: "AWS_ROOT", value: VaultDeviceAwsTests.longLived, tier: .never))
+        try await w.store.upsert(VaultSecret(name: "aws:lw-root-tf", value: "", tier: .ask, aws: VaultAwsRole(sourceSecret: "AWS_ROOT", roleArn: nil)))
+        let keys = [w.mac.owner("Mac"), VaultOwnerRecipient(name: "Recovery key", kind: .recovery, publicKey: w.recovery.recipient.text)]
+        #expect(await w.broker.setOwnerKeys(keys, caller: settings, trusted: true).status == .granted)
+        let asked = await w.broker.release(VaultReleaseRequest(mode: "aws", names: ["aws:lw-root-tf"]), caller: card)
+        let challenge = try #require(w.approvals.last?.unseal)
+        do {
+            _ = try await VaultUnsealer.answer(challenge, key: w.mac, mint: { _, _, _ in
+                throw AwsSts.StsError.http(403, "The security token included in the request is invalid.")
+            })
+            Issue.record("minting with a deleted key must fail")
+        } catch let error as AwsSts.StsError {
+            #expect(error.description.contains("AWS_ROOT no longer works"))
+        }
+        _ = asked
+    }
+
+    private actor Asked {
+        var profiles: [String] = []
+        func add(_ p: String) { profiles.append(p) }
     }
 }
 

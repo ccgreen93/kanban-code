@@ -23,13 +23,17 @@ struct LaunchConfirmationDialog: View {
     let effortOverride: String?
     /// Shown above the command when the session runs outside Kanban.
     let externalSessionWarning: String?
+    /// Assistants a launch may pick; the card's own is always offered.
+    let enabledAssistants: [CodingAssistant]
+    /// Stages of earlier roles, kept in the prompt when the role changes.
+    let roleHistory: [RoleStage]
     @Binding var isPresented: Bool
     /// Boxd machine the user picked. Called just before `onLaunch` when the
     /// launch runs on boxd.
     var onMachineChoice: (BoxdMachineChoice) -> Void = { _ in }
     /// Asks the caller to remove the machine of this card. The caller confirms.
     var onRemoveMachine: (() -> Void)?
-    var onLaunch: (String, Bool, String?, Bool, Bool, String?, [ImageAttachment], String?) -> Void = { _, _, _, _, _, _, _, _ in } // (editedPrompt, createWorktree, worktreeBranch, runRemotely, skipPermissions, commandOverride, images, apiServiceId)
+    var onLaunch: (String, Bool, String?, Bool, Bool, String?, [ImageAttachment], String?, LaunchChoices) -> Void = { _, _, _, _, _, _, _, _, _ in } // (editedPrompt, createWorktree, worktreeBranch, runRemotely, skipPermissions, commandOverride, images, apiServiceId, choices)
 
     private let settingsStore = SettingsStore()
     @State private var settings = Settings()
@@ -44,6 +48,16 @@ struct LaunchConfirmationDialog: View {
     @State private var runRemotely: Bool
     @State private var machineChoice: BoxdMachineChoice
     @AppStorage("dangerouslySkipPermissions") private var dangerouslySkipPermissions = true
+    @State private var selectedAssistant: CodingAssistant
+    /// Roles from `~/.kanban-code/roles/`, read when the dialog opens.
+    @State private var roleLibrary = RoleLibrary()
+    /// Picked role name, "" for none.
+    @State private var roleChoice: String
+    /// "" = assistant default, an alias, or `LaunchChoices.customModel`.
+    @State private var modelChoice: String
+    @State private var customModel: String
+    /// "" = assistant default.
+    @State private var effortChoice: String
 
     init(
         cardId: String,
@@ -63,8 +77,11 @@ struct LaunchConfirmationDialog: View {
         modelOverride: String? = nil,
         effortOverride: String? = nil,
         externalSessionWarning: String? = nil,
+        enabledAssistants: [CodingAssistant] = [],
+        role: String? = nil,
+        roleHistory: [RoleStage] = [],
         isPresented: Binding<Bool>,
-        onLaunch: @escaping (String, Bool, String?, Bool, Bool, String?, [ImageAttachment], String?) -> Void = { _, _, _, _, _, _, _, _ in },
+        onLaunch: @escaping (String, Bool, String?, Bool, Bool, String?, [ImageAttachment], String?, LaunchChoices) -> Void = { _, _, _, _, _, _, _, _, _ in },
         onMachineChoice: @escaping (BoxdMachineChoice) -> Void = { _ in },
         onRemoveMachine: (() -> Void)? = nil
     ) {
@@ -84,11 +101,19 @@ struct LaunchConfirmationDialog: View {
         self.modelOverride = modelOverride
         self.effortOverride = effortOverride
         self.externalSessionWarning = externalSessionWarning
+        self.enabledAssistants = enabledAssistants
+        self.roleHistory = roleHistory
         self._isPresented = isPresented
         self.onMachineChoice = onMachineChoice
         self.onRemoveMachine = onRemoveMachine
         self.onLaunch = onLaunch
         self._selectedServiceId = State(initialValue: initialServiceId)
+        self._selectedAssistant = State(initialValue: assistant)
+        self._roleChoice = State(initialValue: role ?? "")
+        let model = LaunchChoices.modelChoice(for: modelOverride, assistant: assistant)
+        self._modelChoice = State(initialValue: model.choice)
+        self._customModel = State(initialValue: model.custom)
+        self._effortChoice = State(initialValue: effortOverride.flatMap { LaunchChoices.resolvedEffort($0, assistant: assistant) } ?? "")
         self._prompt = State(initialValue: initialPrompt)
         self._images = State(initialValue: promptImagePaths.compactMap { ImageAttachment.fromPath($0) })
         let mode = remoteOptions?.mode ?? .mutagen
@@ -133,8 +158,12 @@ struct LaunchConfirmationDialog: View {
                             .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                     }
 
+                    if !isResume {
+                        roleAndAssistantPickers
+                    }
+
                     // API Service picker
-                    let servicesForAssistant = apiServices.filter { $0.assistant == assistant }
+                    let servicesForAssistant = apiServices.filter { $0.assistant == selectedAssistant }
                     if !servicesForAssistant.isEmpty {
                         Picker("API Service", selection: $selectedServiceId) {
                             Text("Default").tag(String?.none)
@@ -145,6 +174,10 @@ struct LaunchConfirmationDialog: View {
                         .onChange(of: selectedServiceId) {
                             if !commandEdited { command = commandPreview }
                         }
+                    }
+
+                    if !isResume {
+                        modelAndEffortPickers
                     }
 
                     // Worktree name (if applicable, launch only)
@@ -185,7 +218,7 @@ struct LaunchConfirmationDialog: View {
 
                     // Checkboxes
                     VStack(alignment: .leading, spacing: 6) {
-                        if !isResume && !hasExistingWorktree && assistant.supportsWorktree {
+                        if !isResume && !hasExistingWorktree && selectedAssistant.supportsWorktree {
                             Toggle("Create worktree", isOn: isGitRepo ? $createWorktree : .constant(false))
                                 .font(.app(.callout))
                                 .disabled(!isGitRepo)
@@ -223,7 +256,7 @@ struct LaunchConfirmationDialog: View {
                             Text("on machine \(selectedMachineLabel)")
                                 .font(.app(.caption2))
                                 .foregroundStyle(.secondary)
-                            if createWorktree && isGitRepo && assistant.supportsWorktree {
+                            if createWorktree && isGitRepo && selectedAssistant.supportsWorktree {
                                 Text("The worktree is created on the machine and on this Mac, so the command has no --worktree flag.")
                                     .font(.app(.caption2))
                                     .foregroundStyle(.secondary)
@@ -264,6 +297,11 @@ struct LaunchConfirmationDialog: View {
         .frame(width: 500)
         .frame(maxHeight: 700)
         .onAppear {
+            if !isResume {
+                roleLibrary = RoleLibrary.load()
+                // A role since removed from the library cannot be picked.
+                if roleLibrary.role(named: roleChoice) == nil { roleChoice = "" }
+            }
             command = commandPreview
         }
         .task { await reloadServices() }
@@ -290,6 +328,88 @@ struct LaunchConfirmationDialog: View {
         .onChange(of: dangerouslySkipPermissions) {
             if !commandEdited { command = commandPreview }
         }
+    }
+
+    // MARK: - Role, assistant, model
+
+    @ViewBuilder
+    private var roleAndAssistantPickers: some View {
+        if !roleLibrary.isEmpty {
+            RolePicker(library: roleLibrary, choice: $roleChoice)
+                .onChange(of: roleChoice) { applyRole() }
+        }
+        if assistantChoices.count > 1 {
+            Picker("Assistant", selection: $selectedAssistant) {
+                ForEach(assistantChoices, id: \.self) { assistant in
+                    Text(assistant.displayName).tag(assistant)
+                }
+            }
+        }
+    }
+
+    private var modelAndEffortPickers: some View {
+        ModelEffortPickers(assistant: selectedAssistant, model: $modelChoice, customModel: $customModel, effort: $effortChoice)
+            .onChange(of: selectedAssistant) {
+                // Model aliases, effort levels and services belong to one assistant.
+                if !selectedAssistant.modelAliases.contains(modelChoice), modelChoice != LaunchChoices.customModel {
+                    modelChoice = ""
+                }
+                if !selectedAssistant.effortLevels.contains(effortChoice) { effortChoice = "" }
+                selectedServiceId = settings.defaultAPIServiceIds[selectedAssistant.rawValue]
+                if !commandEdited { command = commandPreview }
+            }
+            .onChange(of: modelChoice) {
+                if !commandEdited { command = commandPreview }
+            }
+            .onChange(of: customModel) {
+                if !commandEdited { command = commandPreview }
+            }
+            .onChange(of: effortChoice) {
+                if !commandEdited { command = commandPreview }
+            }
+    }
+
+    private var selectedRole: Role? { roleLibrary.role(named: roleChoice) }
+
+    /// The enabled assistants, plus the card's own when it is not one.
+    private var assistantChoices: [CodingAssistant] {
+        enabledAssistants.contains(assistant) ? enabledAssistants : [assistant] + enabledAssistants
+    }
+
+    /// A picked role fills in its assistant, model and effort (they stay
+    /// editable) and puts its instructions around the task in the prompt.
+    /// No role leaves the bare task.
+    private func applyRole() {
+        guard let role = selectedRole else {
+            prompt = PromptBuilder.unwrapRoleTask(prompt)
+            return
+        }
+        if let assistant = role.assistant, assistantChoices.contains(assistant) {
+            selectedAssistant = assistant
+        }
+        let model = LaunchChoices.modelChoice(for: role.model, assistant: selectedAssistant)
+        modelChoice = model.choice
+        if model.choice == LaunchChoices.customModel { customModel = model.custom }
+        effortChoice = role.effort.flatMap { LaunchChoices.resolvedEffort($0, assistant: selectedAssistant) } ?? ""
+        prompt = PromptBuilder.wrap(
+            prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+            in: role,
+            next: roleLibrary.transitions.next(after: role.name),
+            history: roleHistory
+        )
+    }
+
+    /// What the command runs with. A resume keeps the card's own values.
+    private var choices: LaunchChoices {
+        if isResume {
+            return LaunchChoices(role: nil, assistant: assistant, model: modelOverride, effort: effortOverride)
+        }
+        return LaunchChoices(
+            role: roleChoice.isEmpty ? nil : roleChoice,
+            assistant: selectedAssistant,
+            model: LaunchChoices.resolvedModel(modelChoice, custom: customModel),
+            effort: LaunchChoices.resolvedEffort(effortChoice, assistant: selectedAssistant)
+        )
     }
 
     // MARK: - Remote row
@@ -377,7 +497,7 @@ struct LaunchConfirmationDialog: View {
         } != nil
         if !currentStillValid {
             selectedServiceId = initialServiceId == nil
-                ? loaded.defaultAPIServiceIds[assistant.rawValue]
+                ? loaded.defaultAPIServiceIds[selectedAssistant.rawValue]
                 : nil
         }
         if !commandEdited { command = commandPreview }
@@ -395,7 +515,7 @@ struct LaunchConfirmationDialog: View {
                 RemoteLaunchOptions.rememberMachineChoice(machineChoice, projectPath: projectPath)
             }
         }
-        onLaunch(prompt, effectiveCreateWorktree, branch.isEmpty ? nil : branch, effectiveRunRemotely, dangerouslySkipPermissions, override, images, selectedServiceId)
+        onLaunch(prompt, effectiveCreateWorktree, branch.isEmpty ? nil : branch, effectiveRunRemotely, dangerouslySkipPermissions, override, images, selectedServiceId, choices)
         isPresented = false
     }
 
@@ -410,7 +530,7 @@ struct LaunchConfirmationDialog: View {
     }
 
     private var effectiveCreateWorktree: Bool {
-        !isResume && !hasExistingWorktree && createWorktree && isGitRepo && assistant.supportsWorktree
+        !isResume && !hasExistingWorktree && createWorktree && isGitRepo && selectedAssistant.supportsWorktree
     }
 
     private var effectiveRunRemotely: Bool {
@@ -427,20 +547,21 @@ struct LaunchConfirmationDialog: View {
 
         if effectiveRunRemotely && remoteMode == .mutagen {
             parts.append("SHELL=~/.kanban-code/remote/zsh")
-            if assistant.requiresRemotePathWrapper {
+            if selectedAssistant.requiresRemotePathWrapper {
                 parts.append("PATH=~/.kanban-code/remote:$PATH")
             }
         }
 
-        let template = settings.commandTemplate(for: assistant, remote: effectiveRunRemotely)
+        let choices = self.choices
+        let template = settings.commandTemplate(for: choices.assistant, remote: effectiveRunRemotely)
         let service = selectedServiceId.flatMap { id in apiServices.first { $0.id == id } }
         if isResume, let sid = sessionId {
             let resumeCmd = assistant.resumeCommand(
                 sessionId: sid,
                 skipPermissions: dangerouslySkipPermissions,
                 service: service,
-                modelOverride: modelOverride,
-                effortOverride: effortOverride
+                modelOverride: choices.model,
+                effortOverride: choices.effort
             )
             let templated = CodingAssistant.applyCommandTemplate(resumeCmd, template: template)
             parts.append("cd \(projectPath) && \(templated)")
@@ -454,12 +575,12 @@ struct LaunchConfirmationDialog: View {
             } else {
                 effectiveWorktreeName = nil
             }
-            let launchCmd = assistant.launchCommand(
+            let launchCmd = choices.assistant.launchCommand(
                 skipPermissions: dangerouslySkipPermissions,
                 worktreeName: effectiveWorktreeName,
                 service: service,
-                modelOverride: modelOverride,
-                effortOverride: effortOverride
+                modelOverride: choices.model,
+                effortOverride: choices.effort
             )
             parts.append(CodingAssistant.applyCommandTemplate(launchCmd, template: template))
         }
