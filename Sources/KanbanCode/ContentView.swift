@@ -22,6 +22,8 @@ struct LaunchConfig: Identifiable {
     let apiServiceId: String?
     let modelOverride: String?
     let effortOverride: String?
+    let role: String?
+    let roleHistory: [RoleStage]
 
     init(
         cardId: String,
@@ -38,7 +40,9 @@ struct LaunchConfig: Identifiable {
         assistant: CodingAssistant = .claude,
         apiServiceId: String? = nil,
         modelOverride: String? = nil,
-        effortOverride: String? = nil
+        effortOverride: String? = nil,
+        role: String? = nil,
+        roleHistory: [RoleStage] = []
     ) {
         self.cardId = cardId
         self.projectPath = projectPath
@@ -55,6 +59,8 @@ struct LaunchConfig: Identifiable {
         self.apiServiceId = apiServiceId
         self.modelOverride = modelOverride
         self.effortOverride = effortOverride
+        self.role = role
+        self.roleHistory = roleHistory
     }
 }
 
@@ -1108,11 +1114,14 @@ struct ContentView: View {
                     externalSessionWarning: config.isResume
                         ? store.state.cards.first { $0.id == config.cardId }?.externalSessionPresence?.resumeWarning
                         : nil,
+                    enabledAssistants: assistantRegistry.available,
+                    role: config.role,
+                    roleHistory: config.roleHistory,
                     isPresented: Binding(
                         get: { launchConfig != nil },
                         set: { if !$0 { launchConfig = nil } }
                     ),
-                    onLaunch: { editedPrompt, createWorktree, worktreeBranch, runRemotely, skipPermissions, commandOverride, images, selectedServiceId in
+                    onLaunch: { editedPrompt, createWorktree, worktreeBranch, runRemotely, skipPermissions, commandOverride, images, selectedServiceId, choices in
                         let machineChoice = pendingMachineChoice
                         pendingMachineChoice = nil
                         if config.isResume, let target = engine.movePick(
@@ -1122,7 +1131,10 @@ struct ContentView: View {
                             executeResume(cardId: config.cardId, runRemotely: runRemotely, skipPermissions: skipPermissions, commandOverride: commandOverride, assistant: config.assistant, serviceIdOverride: selectedServiceId, modelOverride: config.modelOverride, machineChoice: machineChoice)
                         } else {
                             let wtName: String? = createWorktree ? (worktreeBranch ?? config.worktreeName ?? "") : nil
-                            executeLaunch(cardId: config.cardId, prompt: editedPrompt, projectPath: config.projectPath, worktreeName: wtName, runRemotely: runRemotely, skipPermissions: skipPermissions, commandOverride: commandOverride, images: images, assistant: config.assistant, serviceIdOverride: selectedServiceId, modelOverride: config.modelOverride, machineChoice: machineChoice)
+                            // The card keeps what was picked: the launch reads its
+                            // effort, and resumes reuse all of it.
+                            store.dispatch(.setCardLaunchChoices(cardId: config.cardId, role: choices.role, assistant: choices.assistant, model: choices.model, effort: choices.effort))
+                            executeLaunch(cardId: config.cardId, prompt: editedPrompt, projectPath: config.projectPath, worktreeName: wtName, runRemotely: runRemotely, skipPermissions: skipPermissions, commandOverride: commandOverride, images: images, assistant: choices.assistant, serviceIdOverride: selectedServiceId, modelOverride: choices.model, machineChoice: machineChoice)
                         }
                     },
                     onMachineChoice: { pendingMachineChoice = $0 },

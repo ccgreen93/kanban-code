@@ -333,6 +333,7 @@ public enum LinkSync {
     public static func allowsForeignEdits(_ action: Action) -> Bool {
         switch action {
         case .moveCard, .renameCard, .setCardPinned, .setCardAgent, .setSelfCompactContextThreshold, .setCardModel,
+             .setCardLaunchChoices,
              .archiveCard, .unarchiveCard, .deleteCard, .reorderCard, .reorderPinnedCard, .updatePrompt,
              .addIssueLinkToCard, .addPRToCard, .markPRMerged, .unlinkFromCard, .createManualTask:
             return true
