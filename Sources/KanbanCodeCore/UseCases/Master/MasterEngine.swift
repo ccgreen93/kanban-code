@@ -49,6 +49,8 @@ public final class MasterEngine {
     public var attentionCenter: AttentionCenter?
     /// What the attention scan last saw of each transcript, by path.
     var attentionScanMarks: [String: AttentionScanMark] = [:]
+    /// When rush first listed each session's current permission need.
+    var rushNeedsSeen: [String: RushNeedSighting] = [:]
 
     /// What a card's new local session gets in its environment for the
     /// vault (the card id and a fresh session token); nil without a vault.
@@ -63,6 +65,12 @@ public final class MasterEngine {
     /// Hands the vault what a device unlocked for an approval, before the
     /// request resolves.
     public var vaultUnsealed: (@Sendable (String, VaultUnsealed) async -> Void)?
+    /// This machine's AWS SSO sign-in (the Mac's master): mints the SSO
+    /// credentials of an approval the answering device left out, as the
+    /// phone does. Nil where there is no sign-in (a server master).
+    public var ssoCredentials: AwsSso.Source?
+    /// Assumes a role with the SSO credentials, for a profile that names one.
+    public var ssoMint: VaultUnsealer.Mint = VaultUnsealer.liveMint
 
     /// Wakes the channels mirror after a channel write.
     let channelsPoke = AsyncSignal()
@@ -105,6 +113,13 @@ public final class MasterEngine {
         self.mutagen = mutagen
         self.registry = registry
         self.platform = platform
+        // A session only knows its cwd; the card that runs there knows the
+        // branch a deleted worktree comes back on.
+        SessionDirectory.branchHint = { [weak store] dir in
+            await MainActor.run {
+                store?.state.links.values.first { $0.worktreeLink?.path == dir }?.worktreeLink?.branch
+            }
+        }
     }
 
     // MARK: - Launch
@@ -381,6 +396,7 @@ public final class MasterEngine {
                 // Once tmux exists, prompt delivery is best-effort: a readiness
                 // timeout must not turn a live Codex session into a failed launch.
                 var promptDeliveryError: String?
+                var assistantReady = false
                 if !prompt.isEmpty || !images.isEmpty {
                     do {
                         let imageSender = ImageSender(tmux: tmux)
@@ -392,6 +408,7 @@ public final class MasterEngine {
                                 clearComposer: { _ = try await tmux.clearComposer(sessionName: tmuxName) }
                             )
                         }
+                        assistantReady = true
 
                         if let preparation = boxdPreparation, !images.isEmpty {
                             // The clipboard does not reach the machine: the
@@ -529,8 +546,21 @@ public final class MasterEngine {
                 }
 
                 store.dispatch(.launchCompleted(cardId: cardId, tmuxName: tmuxName, sessionLink: sessionLink, worktreeLink: worktreeLink, isRemote: isRemote))
-                if let promptDeliveryError, assistant.supportsImageUpload && !images.isEmpty {
-                    store.dispatch(.setError("Initial prompt/image delivery failed: \(promptDeliveryError)"))
+                if let promptDeliveryError {
+                    if !assistantReady {
+                        // Nothing reached the assistant: the prompt waits on
+                        // the card, where the board, the phone and
+                        // `kanban remote show` all list it.
+                        let imagePaths = images.compactMap(\.tempPath)
+                        store.dispatch(.addQueuedPrompt(
+                            cardId: cardId,
+                            prompt: QueuedPrompt(body: prompt, sendAutomatically: false,
+                                                 imagePaths: imagePaths.isEmpty ? nil : imagePaths),
+                            placement: .front))
+                    }
+                    store.dispatch(.setError(Self.promptDeliveryFailure(
+                        assistant: assistant, cardName: store.state.links[cardId]?.name,
+                        error: promptDeliveryError, queued: !assistantReady)))
                 }
                 completion?(promptDeliveryError)
             } catch {
@@ -539,6 +569,16 @@ public final class MasterEngine {
                 completion?(error.localizedDescription)
             }
         }
+    }
+
+    /// The error shown when the first prompt of a launch did not reach the
+    /// assistant, so a card that stopped before its agent started says why.
+    nonisolated static func promptDeliveryFailure(assistant: CodingAssistant, cardName: String?, error: String, queued: Bool) -> String {
+        let card = cardName.map { " in \"\($0)\"" } ?? ""
+        let next = queued
+            ? "The first prompt was not sent and waits in the card's queue. Check its terminal."
+            : "Check its terminal."
+        return "\(assistant.displayName)\(card) did not get its first prompt: \(error). \(next)"
     }
 
     /// The shell override, environment and preamble of a mutagen launch.
@@ -723,30 +763,21 @@ public final class MasterEngine {
         }
 
         // If the session file lives under a different project key (e.g. a cleaned-up worktree),
-        // move it to the current projectPath so `claude --resume` can find it.
+        // it moves to the current projectPath so `claude --resume` can find it.
         // Only applicable to Claude Code sessions (Gemini uses its own path scheme).
-        if assistant == .claude,
-           let sessionLink = card.link.sessionLink,
-           let sessionPath = sessionLink.sessionPath {
-            // Within the transcript's own Claude config folder: the resume
-            // runs with that folder.
+        // The move runs in the resume task, off the main actor: a transcript
+        // of hundreds of MB must not stall the board and its API. It stays
+        // within the transcript's own Claude config folder: the resume runs
+        // with that folder.
+        let sessionFileToMove: (path: String, projectsDir: String)? = {
+            guard assistant == .claude, let sessionPath = card.link.sessionLink?.sessionPath else { return nil }
             let projectsDir = claudeProjectsDirectory(holding: sessionPath)
-            let expectedDir = projectsDir + "/" + SessionFileMover.encodeProjectPath(projectPath)
-            let expectedPath = expectedDir + "/" + sessionId + ".jsonl"
-            if sessionPath != expectedPath,
-               ClaudeConfigLayout.resolve(sessionPath) != ClaudeConfigLayout.resolve(expectedPath),
-               FileManager.default.fileExists(atPath: sessionPath) {
-                KanbanCodeLog.info("resume", "Moving session file from worktree project key to \(expectedDir)")
-                if let newPath = try? SessionFileMover.moveSession(
-                    sessionId: sessionId, fromPath: sessionPath, toProjectPath: projectPath,
-                    projectsDirectory: projectsDir
-                ) {
-                    var updatedLink = card.link
-                    updatedLink.sessionLink = SessionLink(sessionId: sessionId, sessionPath: newPath)
-                    store.dispatch(.createManualTask(updatedLink))
-                }
-            }
-        }
+            let expectedPath = projectsDir + "/" + SessionFileMover.encodeProjectPath(projectPath) + "/" + sessionId + ".jsonl"
+            guard sessionPath != expectedPath,
+                  ClaudeConfigLayout.resolve(sessionPath) != ClaudeConfigLayout.resolve(expectedPath),
+                  FileManager.default.fileExists(atPath: sessionPath) else { return nil }
+            return (sessionPath, projectsDir)
+        }()
 
         // The terminal of the resumed session mounts as soon as the card
         // resumes, so a card that leaves its machine routes its names
@@ -776,6 +807,28 @@ public final class MasterEngine {
                 resumingCards.remove(cardId)
             }
             do {
+                if let (sessionPath, projectsDir) = sessionFileToMove {
+                    let expectedDir = projectsDir + "/" + SessionFileMover.encodeProjectPath(projectPath)
+                    KanbanCodeLog.info("resume", "Moving session file from worktree project key to \(expectedDir)")
+                    let started = Date()
+                    let moved = await Task.detached(priority: .userInitiated) {
+                        Result {
+                            try SessionFileMover.moveSession(
+                                sessionId: sessionId, fromPath: sessionPath, toProjectPath: projectPath,
+                                projectsDirectory: projectsDir)
+                        }
+                    }.value
+                    switch moved {
+                    case .success(let newPath):
+                        KanbanCodeLog.info("resume", "Moved session file to \(newPath) in \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
+                        if var updated = store.state.links[cardId] {
+                            updated.sessionLink = SessionLink(sessionId: sessionId, sessionPath: newPath)
+                            store.dispatch(.createManualTask(updated))
+                        }
+                    case .failure(let error):
+                        KanbanCodeLog.warn("resume", "Could not move session file \(sessionPath): \(error)")
+                    }
+                }
                 let settings = try? await settingsStore.read()
 
                 let shellOverride: String?
@@ -911,26 +964,21 @@ public final class MasterEngine {
                         }
                     }
                 }
-                // A worktree deleted under the card comes back from its
-                // branch; with the branch gone too, the session continues in
-                // the project root, its transcript moved along.
+                // A worktree deleted under the card is added again at the same
+                // path, from its branch or, with the branch gone, as that
+                // branch made from origin's default branch. The transcript
+                // stays under the same project key.
                 if !isRemote, boxdPreparation == nil, let worktree = card.link.worktreeLink,
                    worktree.path == resumePath, !FileManager.default.fileExists(atPath: resumePath) {
+                    progress.start()
+                    progress.report("Adding worktree \((resumePath as NSString).lastPathComponent) again")
                     let outcome = await SessionDirectory.ensureLocal(
                         dir: resumePath, branch: worktree.branch, repoRoot: card.link.projectPath)
-                    if case .projectRoot(let root) = outcome {
-                        progress.report("Worktree \((resumePath as NSString).lastPathComponent) and its branch are gone; continuing in \(root)")
-                        if assistant == .claude,
-                           let sessionPath = store.state.links[cardId]?.sessionLink?.sessionPath,
-                           FileManager.default.fileExists(atPath: sessionPath),
-                           let moved = try? SessionFileMover.moveSession(
-                               sessionId: sessionId, fromPath: sessionPath, toProjectPath: root,
-                               projectsDirectory: claudeProjectsDirectory(holding: sessionPath)) {
-                            var updated = store.state.links[cardId] ?? card.link
-                            updated.sessionLink = SessionLink(sessionId: sessionId, sessionPath: moved)
-                            store.dispatch(.createManualTask(updated))
-                        }
-                        resumePath = root
+                    guard SessionDirectory.isUsable(outcome) else {
+                        throw SessionDirectoryUnavailable(message: SessionDirectory.missingMessage(resumePath, outcome: outcome))
+                    }
+                    if case .created(let branch, let base) = outcome {
+                        progress.report("Branch \(branch) was gone; made it again from \(base)")
                     }
                 }
                 let commandTemplate = settings?.commandTemplate(for: assistant, remote: isRemote)
