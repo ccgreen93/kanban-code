@@ -307,8 +307,8 @@ public actor ClaudeCodeActivityDetector: ActivityDetector {
 
     /// The timestamp of the newest user or assistant message in a
     /// transcript, cached until the file changes. System lines (turn
-    /// summaries, away summaries) and metadata lines do not count: they are
-    /// written while Claude waits.
+    /// summaries, away summaries), metadata lines and compaction summaries
+    /// do not count: they are written while Claude waits.
     private func lastConversationStamp(_ path: String) -> Date? {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
               let mtime = attrs[.modificationDate] as? Date,
@@ -347,6 +347,10 @@ public actor ClaudeCodeActivityDetector: ActivityDetector {
     private static func conversationStamp(of line: Data.SubSequence) -> Date? {
         guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
               let type = obj["type"] as? String, messageTypes.contains(type),
+              // A compaction writes its summary as a user message, also on a
+              // session idle at its prompt. It answers nothing: counted, it
+              // made every later metadata touch read as a running turn.
+              obj["isCompactSummary"] as? Bool != true,
               let text = obj["timestamp"] as? String else { return nil }
         return parseStamp(text)
     }
