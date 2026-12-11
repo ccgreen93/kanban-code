@@ -2014,6 +2014,9 @@ Kanban Code must be running.
       const caller = currentCardOrThrow(links);
       const column = parseMoveColumn(second ?? first);
       const target = second === undefined ? caller : findCardToMove(links, first);
+      if (!kanbanCodeIsRunning()) {
+        throw new Error("Kanban Code is not running. Start it, then move the card again.");
+      }
       const response = await submitSubagentRequest(
         makeSubagentRequest("moveCard", caller.id, { cardId: target.id, column })
       );
