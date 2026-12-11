@@ -16,6 +16,7 @@ kanban sessions                      # all live tmux sessions
 kanban subagent spawn --handle x "goal"   # delegate to a fresh child session
 kanban subagent fork --handle y "goal"    # delegate with a copy of your transcript
 kanban new --name x "task"           # start a separate, independent card (not your child)
+kanban move done                     # move your card; control roles: kanban move <card> done
 kanban subagent list                 # your children, with context usage + pane peek
 kanban role handoff review - <<'EOF' # role cards: hand the card to the next role (see Roles)
 kanban subagent model <card> opus    # switch an owned child to another model
@@ -87,6 +88,12 @@ starting; not with a worktree). Multi-line tasks: `kanban new - <<'EOF' … EOF`
 A card started by another card can't start more unless its role has
 `controls: true`; at most 8 active cards per starter. The new card is told which
 card started it.
+
+`kanban move [<card>] <column>` moves a card like a drag on the board. `<card>` is an
+id, a unique id prefix or an exact title (default: your own card); `<column>` is
+`backlog`, `in-progress`, `waiting`, `in-review` or `done`. Moving another card needs
+a role with `controls: true`. In Strict card placement only `backlog`, or `done` once
+the card's PRs are merged or closed, is accepted.
 
 As a child, report with `kanban parent dm "<message>"`. Use
 `kanban parent dm-and-self-archive "<result>"` **only when the goal is fully reached** — it

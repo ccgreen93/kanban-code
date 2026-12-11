@@ -173,6 +173,12 @@ card that was itself started by another card may not start more unless its
 role controls the board, and no card may have more than 8 active cards it
 started.
 
+It can move cards between columns, for example to Done when the work is
+finished: `kanban move card_abc123 done`. Any card may move itself; only a
+control agent may move others. With Strict card placement
+only Backlog, or Done once the card's pull requests are merged or closed, is
+accepted, since the board would undo anything else.
+
 ## Transitions
 
 `transitions.json` maps a role to the roles that may follow it. An object
