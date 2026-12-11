@@ -235,6 +235,18 @@ export interface RemoteTaskRequest {
   images?: RemoteImage[];
   /** A machine name from GET /v1/machines; omitted, the project default. */
   machine?: string;
+  /** "agent" when an agent asks for the card; omitted, the human. */
+  origin?: "human" | "agent";
+  /** Feature taskCwd: an existing directory inside the project the session runs in. */
+  cwd?: string;
+}
+
+/**
+ * Who asks for a task from this CLI: an agent when it runs inside an
+ * assistant session (a card's session, Claude Code, Codex), else the human.
+ */
+export function taskOriginOf(env: NodeJS.ProcessEnv = process.env): "human" | "agent" {
+  return env.KANBAN_CARD_ID || env.CLAUDECODE || env.CODEX_THREAD_ID ? "agent" : "human";
 }
 
 export interface RemotePromptRequest {
@@ -242,6 +254,8 @@ export interface RemotePromptRequest {
   text: string;
   mode?: "queue" | "now";
   images?: RemoteImage[];
+  /** The conversation of the card the prompt belongs to, such as swift-otter; absent for Main. */
+  conversation?: string;
 }
 
 // ── Errors ───────────────────────────────────────────────────────────
@@ -973,12 +987,17 @@ export function registerRemoteCommands(program: Command, io: RemoteIO = defaultR
     )
     .option("--no-launch", "only create the card in the backlog, on the master this CLI is logged into")
     .option("--image <path>", "attach an image (PNG, JPEG, GIF or WebP; repeat for more)", collectImage, [] as string[])
+    .option(
+      "--origin <origin>",
+      "who asks for the card, human or agent (default: agent inside an assistant session, else human)"
+    )
     .option("--json", "output as JSON")
     .action(
       run(
         async (
           parts: string[],
           opts: {
+            origin?: string;
             project: string;
             machine?: string;
             worktree?: string | boolean;
@@ -992,6 +1011,11 @@ export function registerRemoteCommands(program: Command, io: RemoteIO = defaultR
         ) => {
           const prompt = await readText(parts, "prompt");
           const body: RemoteTaskRequest = { project: opts.project, prompt };
+          if (opts.origin !== undefined && opts.origin !== "human" && opts.origin !== "agent") {
+            throw new RemoteCliError("--origin must be human or agent");
+          }
+          const origin = (opts.origin as "human" | "agent" | undefined) ?? taskOriginOf(io.env);
+          if (origin === "agent") body.origin = "agent";
           if (opts.image.length) body.images = readImages(opts.image);
           if (opts.name) body.name = opts.name;
           if (opts.worktree !== undefined) body.worktree = opts.worktree === true ? "" : String(opts.worktree);
@@ -1030,6 +1054,7 @@ export function registerRemoteCommands(program: Command, io: RemoteIO = defaultR
     .command("send <card> [text...]")
     .description("Send a prompt to a card, delivered when its turn ends ('-' reads the text from stdin)")
     .option("--now", "interrupt the current turn and send at once")
+    .option("--conversation <id>", "send into one of the card's conversations, such as swift-otter, instead of Main")
     .option("--image <path>", "attach an image (PNG, JPEG, GIF or WebP; repeat for more)", collectImage, [] as string[])
     .option(
       "--file <path>",
@@ -1039,7 +1064,7 @@ export function registerRemoteCommands(program: Command, io: RemoteIO = defaultR
     )
     .option("--json", "output as JSON")
     .action(
-      run(async (ref: string, parts: string[], opts: { now?: boolean; image: string[]; file: string[]; json?: boolean }) => {
+      run(async (ref: string, parts: string[], opts: { now?: boolean; conversation?: string; image: string[]; file: string[]; json?: boolean }) => {
         const images = readImages(opts.image);
         const attachesOnly = (images.length > 0 || opts.file.length > 0) && parts.length === 0;
         let text = attachesOnly ? "" : await readText(parts, "text");
@@ -1051,6 +1076,7 @@ export function registerRemoteCommands(program: Command, io: RemoteIO = defaultR
         const mode = opts.now ? "now" : "queue";
         const body: RemotePromptRequest = { text, mode };
         if (images.length) body.images = images;
+        if (opts.conversation) body.conversation = opts.conversation;
         await withConflictHint(card.id, () => c.prompt(card.id, body));
         if (opts.json) return printJson({ ok: true, cardId: card.id, mode });
         println(

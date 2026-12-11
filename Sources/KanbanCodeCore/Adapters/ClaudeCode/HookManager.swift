@@ -221,13 +221,13 @@ public enum HookManager {
         // Deploy the hook script to disk
         try deployHookScript(to: scriptPath)
 
-        // Read existing settings
-        var root: [String: Any]
-        if let data = try? Data(contentsOf: URL(fileURLWithPath: resolvedSettingsPath)),
-           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        // Read existing settings; a file that does not parse is not replaced.
+        var root: [String: Any] = [:]
+        if let data = FileManager.default.contents(atPath: resolvedSettingsPath) {
+            guard let existing = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                throw HookManagerError.unreadableSettings(resolvedSettingsPath)
+            }
             root = existing
-        } else {
-            root = [:]
         }
 
         var hooks = root["hooks"] as? [String: Any] ?? [:]
@@ -271,7 +271,7 @@ public enum HookManager {
         try fileManager.createDirectory(atPath: dir, withIntermediateDirectories: true)
 
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: URL(fileURLWithPath: resolvedSettingsPath))
+        try HookRestorer.writeSettings(data, to: resolvedSettingsPath)
 
         // Also install statusline for context tracking (Claude only)
         if assistant == .claude {
@@ -279,6 +279,7 @@ public enum HookManager {
                 for: assistant, settingsPath: resolvedSettingsPath, scriptPath: statusLineScriptPath,
                 replacingOwn: replaceStatusLine)
         }
+        HookRestorer.setOptedIn(true, for: assistant, kanbanHome: (scriptPath as NSString).deletingLastPathComponent)
     }
 
     /// Backward-compatible: install Claude hooks only.
@@ -292,9 +293,19 @@ public enum HookManager {
     // MARK: - Uninstall
 
     /// Remove Kanban hooks from the given assistant's settings, from every
-    /// Claude config folder with no `settingsPath`.
-    public static func uninstall(for assistant: CodingAssistant, settingsPath: String? = nil) throws {
+    /// Claude config folder with no `settingsPath`, and stop `HookRestorer`
+    /// from putting them back. The choice is recorded in `kanbanHome`, by
+    /// default `~/.kanban-code` when the default settings files are the ones
+    /// changed.
+    public static func uninstall(
+        for assistant: CodingAssistant,
+        settingsPath: String? = nil,
+        kanbanHome: String? = nil
+    ) throws {
         guard assistant.supportsHooks else { return }
+        if let home = kanbanHome ?? (settingsPath == nil ? HookRestorer.defaultKanbanHome : nil) {
+            HookRestorer.setOptedIn(false, for: assistant, kanbanHome: home)
+        }
         // Every folder is tried; the first failure is thrown after.
         var failure: Error?
         for path in settingsPaths(for: assistant, settingsPath: settingsPath) {
@@ -333,7 +344,7 @@ public enum HookManager {
         root["hooks"] = hooks
 
         let newData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-        try newData.write(to: URL(fileURLWithPath: resolvedSettingsPath))
+        try HookRestorer.writeSettings(newData, to: resolvedSettingsPath)
     }
 
     /// Backward-compatible: uninstall Claude hooks only.
@@ -343,7 +354,7 @@ public enum HookManager {
 
     // MARK: - Private
 
-    private static func deployHookScript(to path: String) throws {
+    static func deployHookScript(to path: String) throws {
         let fm = FileManager.default
         let dir = (path as NSString).deletingLastPathComponent
         try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -483,7 +494,7 @@ public enum HookManager {
         try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
 
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: URL(fileURLWithPath: resolvedSettingsPath))
+        try HookRestorer.writeSettings(data, to: resolvedSettingsPath)
     }
 
     // MARK: - Paths
@@ -538,7 +549,7 @@ public enum HookManager {
         (NSHomeDirectory() as NSString).appendingPathComponent(".kanban-code/statusline.sh")
     }
 
-    private static func deployStatusLineScript(to path: String) throws {
+    static func deployStatusLineScript(to path: String) throws {
         let fm = FileManager.default
         let dir = (path as NSString).deletingLastPathComponent
         try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -593,11 +604,14 @@ public enum HookManager {
 
 public enum HookManagerError: LocalizedError {
     case unsupportedAssistant(String)
+    case unreadableSettings(String)
 
     public var errorDescription: String? {
         switch self {
         case .unsupportedAssistant(let name):
             "\(name) does not support Kanban hook installation"
+        case .unreadableSettings(let path):
+            "\(path) is not a JSON object, left as it is"
         }
     }
 }

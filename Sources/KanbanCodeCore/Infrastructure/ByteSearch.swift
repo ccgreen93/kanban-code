@@ -163,16 +163,16 @@ private func findBytes(
     _ haystack: UnsafeRawPointer, _ haystackCount: Int,
     _ needle: UnsafeRawPointer, _ needleCount: Int
 ) -> UnsafeRawPointer? {
-    memmem(haystack, haystackCount, needle, needleCount).map { UnsafeRawPointer($0) }
+    UnsafeRawPointer(memmem(haystack, haystackCount, needle, needleCount))
 }
 #else
 #if canImport(Glibc)
 import Glibc
 #endif
 
-/// Not glibc's memmem, which some glibc versions show Swift (only under
-/// _GNU_SOURCE) and others do not, so the same name was ambiguous with the
-/// newer ones: memchr for the first byte, memcmp for the rest.
+/// Whether glibc declares memmem depends on _GNU_SOURCE and the glibc
+/// version, so Linux does without it: memchr for the first byte, memcmp for
+/// the rest.
 private func findBytes(
     _ haystack: UnsafeRawPointer, _ haystackCount: Int,
     _ needle: UnsafeRawPointer, _ needleCount: Int

@@ -12,6 +12,7 @@ private final class RecordingTmux: TmuxManagerPort, @unchecked Sendable {
     private let lock = NSLock()
     private var _created: [(name: String, command: String?)] = []
     private var _killed: [String] = []
+    private var _paths: [String] = []
     private var _pasted: [String] = []
     private var _failCreate: String?
     var pasted: [String] { lock.withLock { _pasted } }
@@ -22,11 +23,13 @@ private final class RecordingTmux: TmuxManagerPort, @unchecked Sendable {
     }
     var created: [(name: String, command: String?)] { lock.withLock { _created } }
     var killed: [String] { lock.withLock { _killed } }
+    /// The directory each new session started in.
+    var paths: [String] { lock.withLock { _paths } }
 
     func listSessions() async throws -> [TmuxSession] { [] }
     func createSession(name: String, path: String, command: String?) async throws {
         if let failure = failCreate { throw TmuxError.createFailed(name: name, message: failure) }
-        lock.withLock { _created.append((name, command)) }
+        lock.withLock { _created.append((name, command)); _paths.append(path) }
     }
     func killSession(name: String) async throws { lock.withLock { _killed.append(name) } }
     func findSessionForWorktree(sessions: [TmuxSession], worktreePath: String, branch: String?) -> TmuxSession? { nil }
@@ -633,6 +636,24 @@ struct MasterHandoverTests {
         await #expect(throws: RemoteClientError.self) { _ = try await macClient.card(id: "card_p") }
     }
 
+    @Test("PRs unlinked through the API leave the card and stay dismissed")
+    func unlinkPRsThroughTheAPI() async throws {
+        let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("unlink-prs-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let box = try TestMaster(name: "box", root: root)
+        try await box.serve()
+        defer { box.server.stop() }
+        var link = Link(id: "card_u", name: "Demo", projectPath: "/tmp/acme", column: .waiting)
+        link.prLinks = [PRLink(number: 1), PRLink(number: 2), PRLink(number: 3)]
+        box.store.dispatch(.createManualTask(link))
+        let client = RemoteClient(baseURL: URL(string: box.url)!, token: try box.devices.add(name: "phone", scope: .full).token)
+
+        let updated = try await client.updateCard(cardId: "card_u", RemoteCardUpdate(unlinkPRs: [2, 3]))
+
+        #expect(updated.prs.map(\.number) == [1])
+        #expect(box.store.state.links["card_u"]?.manualOverrides.dismissedPRs == [2, 3])
+    }
+
     @Test("a card that ran over ssh on the peer's machine continues there in the same folder, with its transcript")
     func sshCardMovesToTheMasterOnItsMachine() async throws {
         let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("ssh-handover-\(UUID().uuidString)")
@@ -846,6 +867,60 @@ struct MasterHandoverTests {
         #expect(box.store.state.links["card_new"]?.ownerMachine == mac.identity.id)
     }
 
+    @Test("a card whose transcript is gone does not move, and one released that way comes back with the reason")
+    func goneTranscriptDoesNotMove() async throws {
+        let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("gone-transcript-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let origin = "\(root)/origin/widgets.git"
+        let repoA = "\(root)/mac/widgets"
+        try FileManager.default.createDirectory(atPath: "\(root)/origin", withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: "\(root)/mac", withIntermediateDirectories: true)
+        try await sh(["git", "init", "--bare", "-q", origin], in: root)
+        try await sh(["git", "clone", "-q", origin, repoA], in: root)
+        try await sh(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"], in: repoA)
+        try await sh(["git", "push", "-q", "origin", "HEAD"], in: repoA)
+
+        let mac = try TestMaster(name: "mac", root: root)
+        let box = try TestMaster(name: "box", root: root)
+        try await mac.serve()
+        try await box.serve()
+        try await mac.start(peerURL: box.url, peerToken: box.tokenForPeer)
+        try await box.start(peerURL: mac.url, peerToken: mac.tokenForPeer)
+        defer { mac.server.stop(); box.server.stop() }
+
+        // A card from months ago: Claude Code cleaned up its transcript.
+        let sessionId = "0f1e2d3c-aaaa-bbbb-cccc-000000000009"
+        let gone = mac.engine.transcriptPath(cwd: "\(repoA)/.claude/worktrees/old-work", sessionId: sessionId)
+        mac.store.dispatch(.createManualTask(Link(
+            id: "card_old", name: "Old work", projectPath: repoA, column: .backlog,
+            sessionLink: SessionLink(sessionId: sessionId, sessionPath: gone)
+        )))
+        await mac.peerSync.pullAll()
+        await box.peerSync.pullAll()
+
+        await #expect(throws: MasterPeerError.self) { try await mac.engine.moveCard("card_old", to: "box") }
+        #expect(mac.store.state.links["card_old"].map { mac.store.state.isOwnedLocally($0) } == true)
+        #expect(mac.store.state.links["card_old"]?.migrating == nil)
+
+        // Released before this check existed: the box sends it back instead of waiting for it.
+        mac.store.dispatch(.releaseCardOwnership(cardId: "card_old", to: box.identity.id))
+        await box.peerSync.pullAll()
+        #expect(await box.engine.adoptOrHandBack(cardId: "card_old"))
+        #expect(box.store.state.links["card_old"]?.ownerMachine == mac.identity.id)
+
+        await mac.peerSync.pullAll()
+        #expect(await mac.engine.adoptOrHandBack(cardId: "card_old"))
+        let back = mac.store.state.links["card_old"]
+        #expect(back?.ownerMachine == mac.identity.id)
+        #expect(back?.migrating == nil)
+        guard case .failed(let line) = mac.store.state.cardStarts["card_old"] else {
+            Issue.record("the card does not say why it came back")
+            return
+        }
+        #expect(line.contains("no longer has this card's conversation"))
+        #expect(box.tmux.created.isEmpty)
+    }
+
     @Test("an adoption that may work on a later try leaves the card where it is")
     func transientFailureKeepsTheCard() {
         #expect(MasterPeerError.noProject("x").refusesAdoption)
@@ -923,6 +998,52 @@ struct MasterHandoverTests {
         #expect(box.store.state.links[card.id] == nil)
         for _ in 0..<50 where mac.tmux.created.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
         #expect(mac.tmux.created.count == 1)
+        #expect(box.tmux.created.isEmpty)
+    }
+}
+
+// MARK: - Tasks in a directory the master did not make
+
+@Suite("A task runs in the directory it names", .serialized)
+@MainActor
+struct TaskDirectoryTests {
+    @Test("a task with cwd runs in that worktree and the card keeps it")
+    func taskRunsInCwd() async throws {
+        let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("task-cwd-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let box = try TestMaster(name: "box", root: root, alwaysOn: true)
+        let project = "\(box.home)/Projects/app"
+        let worktree = "\(project)/.worktrees/audit"
+        try FileManager.default.createDirectory(atPath: worktree, withIntermediateDirectories: true)
+        box.store.dispatch(.settingsLoaded(projects: [Project(path: project)], excludedPaths: [], remote: nil,
+                                           remoteMode: .ssh, boxd: nil))
+        await box.store.loadLocalLinks()
+
+        let host = MasterRemoteControlHost(engine: box.engine)
+        let card = try await host.createTask(RemoteTaskRequest(project: project, prompt: "audit it", name: "audit", cwd: worktree))
+        #expect(card.title == "audit")
+        #expect(box.store.state.links[card.id]?.projectPath == project)
+        #expect(box.store.state.links[card.id]?.worktreeLink?.path == worktree)
+        for _ in 0..<50 where box.tmux.created.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(box.tmux.paths == [worktree])
+    }
+
+    @Test("a task with a cwd that is not a directory, or with a worktree too, is refused")
+    func badCwdRefused() async throws {
+        let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("task-cwd-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let box = try TestMaster(name: "box", root: root, alwaysOn: true)
+        let project = "\(box.home)/Projects/app"
+        try FileManager.default.createDirectory(atPath: project, withIntermediateDirectories: true)
+        box.store.dispatch(.settingsLoaded(projects: [Project(path: project)], excludedPaths: [], remote: nil,
+                                           remoteMode: .ssh, boxd: nil))
+        let host = MasterRemoteControlHost(engine: box.engine)
+        await #expect(throws: RemoteHostError.self) {
+            _ = try await host.createTask(RemoteTaskRequest(project: project, prompt: "x", cwd: "\(project)/missing"))
+        }
+        await #expect(throws: RemoteHostError.self) {
+            _ = try await host.createTask(RemoteTaskRequest(project: project, prompt: "x", worktree: "w", cwd: project))
+        }
         #expect(box.tmux.created.isEmpty)
     }
 }

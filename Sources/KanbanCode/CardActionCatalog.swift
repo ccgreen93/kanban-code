@@ -60,6 +60,10 @@ struct CardActionEnvironment {
     var handOff: (_ cardId: String, _ role: String) -> Void = { _, _ in }
     /// Approve or reject the command the role gate holds on a card.
     var resolveGate: (_ cardId: String, _ approved: Bool) -> Void = { _, _ in }
+    /// How many of the card's conversations are archived.
+    var archivedConversationCount = 0
+    /// Lists the card's archived conversations.
+    var showArchivedConversations: (String) -> Void = { _ in }
 
     @MainActor
     static func live(for card: KanbanCodeCard) -> CardActionEnvironment {
@@ -105,6 +109,11 @@ struct CardActionEnvironment {
             },
             resolveGate: { cardId, approved in
                 AppComposition.shared.engine.resolveRoleGate(cardId: cardId, approved: approved)
+            },
+            archivedConversationCount: AppComposition.shared.store.state.archivedConversationCount(cardId: card.id),
+            showArchivedConversations: { cardId in
+                NotificationCenter.default.post(
+                    name: .kanbanCodeShowArchivedConversations, object: nil, userInfo: ["cardId": cardId])
             }
         )
     }
@@ -283,6 +292,13 @@ struct CardActionCatalog {
         if let onShowVault = actions.onShowVault {
             items.append(CardActionItem(
                 id: "vault", title: "Vault Releases", icon: "key", kind: .perform(onShowVault)
+            ))
+        }
+        if environment.archivedConversationCount > 0 {
+            let cardId = card.id
+            items.append(CardActionItem(
+                id: "archivedConversations", title: "Archived Conversations (\(environment.archivedConversationCount))",
+                icon: "archivebox", kind: .perform { environment.showArchivedConversations(cardId) }
             ))
         }
         items.append(CardActionItem(
