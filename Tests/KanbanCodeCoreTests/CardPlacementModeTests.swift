@@ -26,6 +26,38 @@ struct CardPlacementModeTests {
         #expect(AssignColumn.assign(link: link, activityState: .ended, hasPR: true, allPRsDone: true, placement: .free) == .waiting)
     }
 
+    @Test("Free: a hand-off's lane gives way to Done once every PR is merged or closed")
+    func handoffPlacementEndsWhenPRsDone() {
+        let state = AppState()
+        let merged = [PRLink(number: 1, status: .merged), PRLink(number: 2, status: .closed)]
+        func settle(_ link: Link, byHandoff: Bool) -> KanbanCodeColumn? {
+            state.links = [link.id: link]
+            _ = Reducer.reduce(state: state, action: .moveCard(cardId: link.id, to: .inReview, byHandoff: byHandoff))
+            var moved = state.links[link.id]!
+            UpdateCardColumn.update(link: &moved, activityState: .ended, hasWorktree: false, hasLiveSession: false, placement: .free)
+            return moved.column
+        }
+        let done = Link(column: .inProgress, sessionLink: SessionLink(sessionId: "s1"), prLinks: merged)
+        #expect(settle(done, byHandoff: true) == .done)
+        #expect(settle(done, byHandoff: false) == .inReview)
+        let open = Link(column: .inProgress, sessionLink: SessionLink(sessionId: "s1"), prLinks: merged + [PRLink(number: 3, status: .approved)])
+        #expect(settle(open, byHandoff: true) == .inReview)
+    }
+
+    @Test("Free: an unrecorded In Review placement on a role card counts as a hand-off's")
+    func unrecordedPlacement() throws {
+        var link = placed(.inReview, prLinks: [PRLink(number: 1, status: .merged)])
+        #expect(!link.isPlacedByHandoff)
+        link.roleHistory = [RoleStage(role: "review", sessionId: "s0", sessionPath: nil, summary: nil, handedOffTo: "merge", endedAt: .now)]
+        #expect(link.isPlacedByHandoff)
+        link.column = .waiting
+        #expect(!link.isPlacedByHandoff)
+
+        link.manualOverrides.columnFromHandoff = false
+        let again = try JSONDecoder().decode(ManualOverrides.self, from: JSONEncoder().encode(link.manualOverrides))
+        #expect(again.columnFromHandoff == false)
+    }
+
     @Test("Free: an archived card keeps the archive rules")
     func freeArchiveUnchanged() {
         var link = placed(.allSessions)
