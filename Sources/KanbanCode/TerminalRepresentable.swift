@@ -298,7 +298,7 @@ final class BatchedTerminalView: LocalProcessTerminalView {
 
     // MARK: - Paste fix
 
-    /// Override paste to always send bracketed paste codes. With our async+dropping
+    /// Override paste to always send bracketed paste codes. With our async
     /// batching, the escape sequence that enables bracketedPasteMode may be processed
     /// late, causing terminal.bracketedPasteMode to be false when the user pastes.
     /// Claude Code always expects bracketed paste for image detection.
@@ -870,8 +870,8 @@ final class TerminalCache {
     // MARK: - Scroll through tmux's mouse
 
     /// A card whose tmux may be in copy-mode now (a wheel up, a drag, a
-    /// double click): the next key leaves it first, and output is drawn
-    /// without dropping frames while it scrolls. Leaving copy-mode by
+    /// double click): the next key leaves it first, and output is flushed
+    /// sooner while it scrolls. Leaving copy-mode by
     /// scrolling back down is tmux's; the next key's cancel is then a no-op.
     func noteCopyMode(session: String) {
         guard !copyModeSessions.contains(session) else { return }
@@ -896,8 +896,8 @@ final class TerminalCache {
     private var copyModeChecks: [String: Task<Void, Never>] = [:]
 
     /// Scrolled down to the bottom, tmux leaves copy-mode on its own. Once
-    /// the wheel rests, ask whether it did, so the terminal drops frames
-    /// again and the next key needs no cancel.
+    /// the wheel rests, ask whether it did, so the terminal batches as
+    /// usual again and the next key needs no cancel.
     private func checkCopyModeLeft(session: String) {
         copyModeChecks[session]?.cancel()
         copyModeChecks[session] = Task { [weak self] in
