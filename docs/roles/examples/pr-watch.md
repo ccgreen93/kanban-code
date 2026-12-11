@@ -7,7 +7,7 @@ column: in_review
 ---
 
 Check the pull request for this card: CI status, review decision,
-unresolved threads and conflicts with the main branch.
+unresolved threads and conflicts with its base branch.
 
 Report each problem with a link and what it would take to fix. Do not
 change code or post anything. If something needs fixing, hand off to

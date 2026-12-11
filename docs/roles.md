@@ -26,6 +26,11 @@ mkdir -p ~/.kanban-code/roles
 cp docs/roles/examples/*.md docs/roles/examples/*.json ~/.kanban-code/roles/
 ```
 
+The examples call the BMAD skills (`bmad-spec`, `bmad-build`,
+`bmad-code-review`) and the [Ponytail](https://ponytail.dev) plugin's
+`ponytail` and `ponytail-review` skills, so install those first, or edit
+the steps that name them.
+
 | File | What it holds |
 |---|---|
 | `<role>.md` | One role: frontmatter and instructions (see "Role files"). |
@@ -115,7 +120,7 @@ When its stage is done, the worker commits and runs, inside its card:
 
 ```bash
 kanban role handoff review - <<'END'
-Implemented X in a.swift and b.swift, tests pass. Risky: Y.
+Implemented X in a.swift and b.swift, tests pass. Not checked: Z. Risky: Y.
 END
 ```
 
