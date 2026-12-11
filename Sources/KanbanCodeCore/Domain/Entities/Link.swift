@@ -250,6 +250,20 @@ public struct Link: Identifiable, Codable, Sendable, Equatable {
         (roleHistory ?? []).compactMap(\.sessionId)
     }
 
+    /// The card's transcripts, the live one first, then earlier role stages
+    /// from the latest back.
+    public var sessionPathsNewestFirst: [String] {
+        ([sessionLink?.sessionPath] + (roleHistory ?? []).reversed().map(\.sessionPath)).compactMap { $0 }
+    }
+
+    /// The card sits in a lane a role hand-off put it in. An unrecorded
+    /// placement counts when it is a role card in In Review, where the merge
+    /// and review roles pin theirs.
+    public var isPlacedByHandoff: Bool {
+        manualOverrides.column
+            && (manualOverrides.columnFromHandoff ?? (roleHistory?.isEmpty == false && column == .inReview))
+    }
+
     /// Optional first self-compact nudge threshold selected for this card.
     /// When set, it replaces the global rules and forces `/compact` 200k later.
     public var selfCompactContextThresholdTokens: Int?
@@ -801,6 +815,9 @@ public struct ManualOverrides: Codable, Sendable, Equatable {
     public var tmuxSession: Bool
     public var name: Bool
     public var column: Bool
+    /// Whether a role hand-off, not the user, set the `column` override.
+    /// nil on placements saved before this was recorded.
+    public var columnFromHandoff: Bool?
     public var prLink: Bool
     public var issueLink: Bool
 
@@ -852,6 +869,7 @@ public struct ManualOverrides: Codable, Sendable, Equatable {
         tmuxSession = try c.decodeIfPresent(Bool.self, forKey: .tmuxSession) ?? false
         name = try c.decodeIfPresent(Bool.self, forKey: .name) ?? false
         column = try c.decodeIfPresent(Bool.self, forKey: .column) ?? false
+        columnFromHandoff = try c.decodeIfPresent(Bool.self, forKey: .columnFromHandoff)
         prLink = try c.decodeIfPresent(Bool.self, forKey: .prLink) ?? false
         issueLink = try c.decodeIfPresent(Bool.self, forKey: .issueLink) ?? false
         dismissedPRs = try c.decodeIfPresent([Int].self, forKey: .dismissedPRs)

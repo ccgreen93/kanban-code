@@ -815,7 +815,7 @@ public enum Action: Sendable {
     case addExtraTerminal(cardId: String, sessionName: String)
     case launchCard(cardId: String, prompt: String, projectPath: String, worktreeName: String?, runRemotely: Bool, commandOverride: String?)
     case resumeCard(cardId: String)
-    case moveCard(cardId: String, to: KanbanCodeColumn)
+    case moveCard(cardId: String, to: KanbanCodeColumn, byHandoff: Bool = false)
     case renameCard(cardId: String, name: String)
     case setCardPinned(cardId: String, isPinned: Bool)
     case setCardPriority(cardId: String, priority: CardPriority?)
@@ -1271,6 +1271,7 @@ public enum Reducer {
         if link.column == .allSessions {
             link.column = .backlog
             link.manualOverrides.column = true
+            link.manualOverrides.columnFromHandoff = false
         }
     }
 
@@ -1413,12 +1414,13 @@ public enum Reducer {
             KanbanCodeLog.info("store", "Resume: card=\(cardId.prefix(12)) tmux=\(tmuxName)")
             return select(cardId, in: state)
 
-        case .moveCard(let cardId, let column):
+        case .moveCard(let cardId, let column, let byHandoff):
             guard var link = state.links[cardId] else { return [] }
             // Clear sortOrder when moving to a different column
             link.sortOrder = nil
             link.column = column
             link.manualOverrides.column = true
+            link.manualOverrides.columnFromHandoff = byHandoff
             // Dropping an agent onto a lane makes it a task again.
             link.agentAt = nil
             if column == .allSessions {
@@ -3549,6 +3551,7 @@ public final class BoardStore: @unchecked Sendable {
     private var ghRateLimitedUntil: ContinuousClock.Instant = .now
     private var lastAutoBranchDiscovery: ContinuousClock.Instant = .now - .seconds(120)
     private var lastAutoBranchDiscoveryByCard: [String: ContinuousClock.Instant] = [:]
+    private var lastRoleStagePRScan: [String: ContinuousClock.Instant] = [:]
     public var appIsActive: Bool = true
 
     /// Whether sessions found on disk that no card knows become cards (in
@@ -4018,6 +4021,7 @@ public final class BoardStore: @unchecked Sendable {
                 links: &existingLinks,
                 activityMap: earlyActivityMap
             )
+            await linkPRsFromRoleStages(links: &existingLinks)
             let branchScan = tBranches.duration(to: .now)
             if branchScan > .seconds(1) {
                 KanbanCodeLog.info("reconcile", "auto branch discovery: \(branchScan)")
@@ -4363,7 +4367,7 @@ public final class BoardStore: @unchecked Sendable {
         var candidates: [(index: Int, activityDate: Date)] = []
         for i in links.indices {
             let link = links[i]
-            guard link.column == .inProgress,
+            guard [.inProgress, .waiting, .inReview].contains(link.column),
                   let session = link.sessionLink,
                   let sessionPath = session.sessionPath,
                   !sessionPath.isEmpty else { continue }
@@ -4412,7 +4416,7 @@ public final class BoardStore: @unchecked Sendable {
             links.contains { $0.id == cardId }
         }
 
-        await autoLinkRecordedPR(links: &links, index: i, sessionPath: sessionPath)
+        await autoLinkRecordedPR(links: &links, index: i, sessionPaths: [sessionPath])
 
         guard !scanned.isEmpty else { return }
 
@@ -4435,15 +4439,34 @@ public final class BoardStore: @unchecked Sendable {
         )
     }
 
+    /// A hand-off starts a new session, so the stage that opened the pull
+    /// request is no longer the card's session. Looks through every stage of
+    /// one role card without a PR per pass, each card at most every 10
+    /// minutes and straight away after its next hand-off.
+    private func linkPRsFromRoleStages(links: inout [Link]) async {
+        guard ghAdapter != nil else { return }
+        let now = ContinuousClock.now
+        for i in links.indices {
+            let link = links[i]
+            guard link.prLinks.isEmpty, let stages = link.roleHistory, !stages.isEmpty,
+                  [.inProgress, .waiting, .inReview, .done].contains(link.column) else { continue }
+            let key = "\(link.id)#\(stages.count)"
+            if let last = lastRoleStagePRScan[key], now - last < .seconds(600) { continue }
+            lastRoleStagePRScan[key] = now
+            await autoLinkRecordedPR(links: &links, index: i, sessionPaths: link.sessionPathsNewestFirst)
+            return
+        }
+    }
+
     /// Link the pull request the session is working on, when its branch is not
     /// one the session pushed.
     ///
     /// Branch scanning covers the pull requests a card opens itself. It cannot
     /// see one that was opened from another worktree or by someone else, which
     /// is what the session's own record of the pull request is for.
-    private func autoLinkRecordedPR(links: inout [Link], index: Int, sessionPath: String) async {
+    private func autoLinkRecordedPR(links: inout [Link], index: Int, sessionPaths: [String]) async {
         guard let ghAdapter, links[index].effectiveAssistant != .codex else { return }
-        guard let discovered = try? await JsonlParser.extractLatestLinkedPR(from: sessionPath),
+        guard let discovered = await JsonlParser.extractLatestLinkedPR(fromFirstOf: sessionPaths),
             let repository = discovered.repository,
             !links[index].prLinks.contains(where: { $0.number == discovered.number }),
             !links[index].manualOverrides.isPRDismissed(discovered.number)
