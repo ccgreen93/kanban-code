@@ -162,11 +162,20 @@ public final class MasterEngine {
             completion?(moving)
             return
         }
+        // The project decides where its cards may run, before anything starts.
+        let policyProject = store.state.links[cardId]?.projectPath ?? projectPath
+        let target = launchTarget(
+            runRemotely: runRemotely, machineChoice: machineChoice,
+            currentMachine: store.state.links[cardId]?.remote?.machineName, projectPath: projectPath)
+        if let refusal = refuseMachine(cardId: cardId, projectPath: policyProject, target: target) {
+            completion?(refusal)
+            return
+        }
         if runRemotely, let name = machineChoice?.machineName, let peer = peerMachine(named: name) {
             // Another master runs it: the card moves there and starts there.
             if !keepSelection { store.dispatch(.selectCard(cardId: cardId)) }
-            launchOnPeer(cardId: cardId, prompt: prompt, worktree: worktreeName, peer: peer)
-            completion?(nil)
+            let launched = launchOnPeer(cardId: cardId, prompt: prompt, worktree: worktreeName, peer: peer)
+            completion?(launched ? nil : store.state.startFailure(cardId))
             return
         }
         let previouslySelectedCardId = store.state.selectedCardId
@@ -189,6 +198,11 @@ public final class MasterEngine {
             defer { progress.finish() }
             do {
                 let settings = try? await settingsStore.read()
+                // The board can lag behind settings.json (a headless master
+                // reads it once): the file has the last word.
+                if let settings, let refusal = machineRefusal(projectPath: policyProject, target: target, projects: settings.projects) {
+                    throw MachinePolicyError.refused(refusal)
+                }
 
                 let shellOverride: String?
                 let extraEnv: [String: String]
@@ -214,6 +228,7 @@ public final class MasterEngine {
                         worktreeName: worktreeName,
                         existingWorktree: cardLink?.worktreeLink,
                         sessionNames: [predictedTmuxName],
+                        projectPath: policyProject,
                         log: { line in progress.report(line) }
                     )
                     progress.report("Starting \(assistant.displayName) on \(preparation.machineName)")
@@ -732,6 +747,16 @@ public final class MasterEngine {
             KanbanCodeLog.info("resume", "Resume of card=\(cardId.prefix(12)) deferred: \(moving)")
             return false
         }
+        // The project decides where its cards may run. A card that sits on a
+        // machine its project no longer allows is not moved on its own: the
+        // resume stops here and the user picks an allowed machine.
+        let policyProject = card.link.projectPath
+        let target = launchTarget(
+            runRemotely: runRemotely, machineChoice: machineChoice,
+            currentMachine: card.link.remote?.machineName, projectPath: policyProject ?? NSHomeDirectory())
+        if refuseMachine(cardId: cardId, projectPath: policyProject, target: target) != nil {
+            return false
+        }
         if runRemotely,
            let name = machineChoice?.machineName ?? (machineChoice == nil ? card.link.remote?.machineName : nil),
            let peer = peerMachine(named: name) {
@@ -830,6 +855,9 @@ public final class MasterEngine {
                     }
                 }
                 let settings = try? await settingsStore.read()
+                if let settings, let refusal = machineRefusal(projectPath: policyProject, target: target, projects: settings.projects) {
+                    throw MachinePolicyError.refused(refusal)
+                }
 
                 let shellOverride: String?
                 let extraEnv: [String: String]
@@ -867,6 +895,7 @@ public final class MasterEngine {
                         existingWorktree: card.link.worktreeLink,
                         sessionNames: [resumeSessionName],
                         runInit: existingMachine == nil || existingMachine != currentMachine,
+                        projectPath: policyProject,
                         log: { line in progress.report(line) }
                     )
                     boxdPreparation = preparation

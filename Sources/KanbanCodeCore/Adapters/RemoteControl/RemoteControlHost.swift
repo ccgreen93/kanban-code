@@ -286,6 +286,7 @@ public struct RemoteHostError: Error, Sendable, Equatable {
         case notFound
         case badRequest
         case conflict
+        case forbidden
     }
 
     public let kind: Kind
@@ -299,4 +300,5 @@ public struct RemoteHostError: Error, Sendable, Equatable {
     public static func notFound(_ message: String) -> Self { .init(.notFound, message) }
     public static func badRequest(_ message: String) -> Self { .init(.badRequest, message) }
     public static func conflict(_ message: String) -> Self { .init(.conflict, message) }
+    public static func forbidden(_ message: String) -> Self { .init(.forbidden, message) }
 }

@@ -977,6 +977,20 @@ public enum Action: Sendable {
     case columnOrderLoaded([KanbanCodeColumn])
     /// Strict or free card placement, from Settings.
     case cardPlacementLoaded(CardPlacementMode)
+    /// Allows or forbids a machine for one project. The project screen and
+    /// the machine editor both dispatch this, and both read the result from
+    /// `configuredProjects`, so they always agree.
+    case setProjectMachineAccess(projectPath: String, machine: String, allowed: Bool)
+    /// The same for several projects at once (Select all, Select none).
+    case setMachineProjectAccess(machine: String, projectPaths: [String], allowed: Bool)
+    /// The machine a launch of the project opens with; nil clears it.
+    case setProjectDefaultMachine(projectPath: String, machine: String?)
+    /// The ssh machines were edited. Added machines start with no project,
+    /// renamed ones keep theirs and removed ones leave every list.
+    case sshMachinesEdited([SshMachine])
+    /// A machine is about to join by another route (a peer master): projects
+    /// without a list get one before it does.
+    case materializeMachinePolicy
     case setError(String?)
     /// A prompt sent from the card's chat did not reach its session.
     case promptSendFailed(cardId: String, prompt: QueuedPrompt, message: String)
@@ -1106,6 +1120,9 @@ public struct ReconciliationResult: Sendable {
 /// Side effects returned by the reducer. Executed asynchronously by EffectHandler.
 public enum Effect: Sendable {
     case persistLinks([Link])
+    /// Writes the machine policy of these projects (and the ssh machines,
+    /// when given) to settings.json, then reloads the board from it.
+    case persistMachinePolicy(projects: [Project], sshMachines: [SshMachine]?)
     case upsertLink(Link)
     case removeLink(String) // id
     /// Rewrites the last known names of peer masters (`KnownMachinesStore`).
@@ -3245,6 +3262,41 @@ public enum Reducer {
         case .cardPlacementLoaded(let placement):
             state.cardPlacement = placement
             return []
+
+        case .setProjectMachineAccess(let projectPath, let machine, let allowed):
+            return state.editMachinePolicy {
+                MachinePolicy.settingAccess($0, machine: machine, projectPaths: [projectPath], allowed: allowed)
+            }
+
+        case .setMachineProjectAccess(let machine, let projectPaths, let allowed):
+            return state.editMachinePolicy {
+                MachinePolicy.settingAccess($0, machine: machine, projectPaths: Set(projectPaths), allowed: allowed)
+            }
+
+        case .setProjectDefaultMachine(let projectPath, let machine):
+            return state.editMachinePolicy {
+                MachinePolicy.settingDefault($0, projectPath: projectPath, machine: machine)
+            }
+
+        case .materializeMachinePolicy:
+            return state.editMachinePolicy { $0 }
+
+        case .sshMachinesEdited(let machines):
+            let old = state.boxdSettings?.sshMachines ?? []
+            guard machines != old else { return [] }
+            var projects = state.configuredProjects
+            let oldKeys = Set(old.map { MachinePolicy.key($0.name) })
+            let newKeys = Set(machines.map { MachinePolicy.key($0.name) })
+            if newKeys.count > oldKeys.count {
+                // A machine joins: no project may use it unless it is ticked.
+                projects = MachinePolicy.materialized(projects, knownMachines: state.policyMachineNames)
+            }
+            projects = MachinePolicy.applyingMachineListChange(projects, from: old.map(\.name), to: machines.map(\.name))
+            state.configuredProjects = projects
+            var boxd = state.boxdSettings ?? BoxdSettings()
+            boxd.sshMachines = machines
+            state.boxdSettings = boxd
+            return [.persistMachinePolicy(projects: projects, sshMachines: machines)]
 
         // MARK: Remote machines
 
