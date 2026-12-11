@@ -211,9 +211,7 @@ public final class MasterRemoteControlHost: RemoteControlHost, @unchecked Sendab
             }
             let title = request.name?.trimmingCharacters(in: .whitespacesAndNewlines)
             let cwd = try Self.taskDirectory(request, projectPath: projectPath)
-            let imagePaths = try RemotePromptImages.write(
-                RemotePromptImages.decode(request.images), to: RemotePromptImages.taskDirectory, prefix: "remote")
-            let launchRequest = RemoteLaunchRequest(
+            var launchRequest = RemoteLaunchRequest(
                 projectPath: projectPath,
                 prompt: request.prompt,
                 title: title?.isEmpty == false ? title : nil,
@@ -221,17 +219,20 @@ public final class MasterRemoteControlHost: RemoteControlHost, @unchecked Sendab
                 assistant: assistant,
                 model: request.model,
                 launch: request.launch ?? true,
-                imagePaths: imagePaths,
+                imagePaths: [],
                 machine: request.machine?.trimmingCharacters(in: .whitespacesAndNewlines),
                 human: request.human == true,
                 origin: request.origin ?? .human,
                 cwd: cwd
             )
             // A machine the project does not allow is an answer, not a card
-            // that fails to start.
+            // that fails to start. Checked before the images are written, so
+            // a refused request leaves nothing behind.
             if let refusal = engine.remoteLaunchRefusal(launchRequest) {
                 throw RemoteHostError.forbidden(refusal)
             }
+            launchRequest.imagePaths = try RemotePromptImages.write(
+                RemotePromptImages.decode(request.images), to: RemotePromptImages.taskDirectory, prefix: "remote")
             return engine.createRemoteTask(launchRequest)
         }
         for _ in 0..<30 {
