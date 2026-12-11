@@ -35,6 +35,36 @@ struct RoleHandoffTests {
         return link
     }
 
+    // MARK: - Pull requests
+
+    @Test("a handed-off session's recorded PRs and pushed branches stay on the card, dismissed ones do not")
+    func attachesOutgoingWork() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        {"type":"assistant","cwd":"/elsewhere/other","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git push -u origin fix-it"}}]}}
+        {"type":"pr-link","prNumber":10,"prUrl":"https://github.com/o/other/pull/10","prRepository":"o/other"}
+        {"type":"pr-link","prNumber":11,"prUrl":"https://github.com/o/other/pull/11","prRepository":"o/other"}
+
+        """.write(to: file, atomically: true, encoding: .utf8)
+        var before = Link(id: "card_1", projectPath: "/not-a-repo", column: .waiting, source: .manual)
+        before.manualOverrides.dismissedPRs = [11]
+
+        let after = await RoleHandoff.attachWork(of: file.path, assistant: .claude, to: before)
+
+        #expect(after.prLinks.map(\.number) == [10])
+        #expect(after.discoveredBranches == ["fix-it"])
+        #expect(after.discoveredRepos?["fix-it"] == "/elsewhere/other")
+        // Status refresh asks the PR's own repository, not the card's project.
+        #expect(PRRefreshScope.collect(links: [after]).prNumbersByRepoKey == ["github.com/o/other": [10]])
+
+        var state = AppState()
+        state.links[before.id] = before
+        _ = Reducer.reduce(state: &state, action: .attachHandoffWork(cardId: before.id, from: after))
+        #expect(state.links[before.id]?.prLinks.map(\.number) == [10])
+        #expect(state.links[before.id]?.discoveredBranches == ["fix-it"])
+    }
+
     // MARK: - Validate
 
     @Test("a worker may follow an auto arrow out of its role")

@@ -117,6 +117,40 @@ public enum RoleHandoff {
         return link
     }
 
+    /// Puts the pull requests a finished stage worked on onto the card. Its
+    /// session is about to be unlinked and the periodic discovery only reads
+    /// the live one, so this is the last chance to see them. Pushed branches
+    /// are matched to their pull requests by the next GitHub refresh.
+    public static func attachWork(of sessionPath: String, assistant: CodingAssistant, to link: Link) async -> Link {
+        let prs: [JsonlParser.DiscoveredPR]
+        let branches: [JsonlParser.DiscoveredBranch]
+        if assistant == .codex {
+            prs = []
+            branches = (try? await CodexSessionParser.extractPushedBranches(from: sessionPath)) ?? []
+        } else {
+            prs = (try? await JsonlParser.extractLinkedPRs(from: sessionPath)) ?? []
+            branches = (try? await JsonlParser.extractPushedBranches(from: sessionPath)) ?? []
+        }
+        var link = link
+        // Without a URL there is no telling which repository the number is in.
+        for pr in prs where pr.url != nil
+            && !link.manualOverrides.isPRDismissed(pr.number)
+            && !link.prLinks.contains(where: { $0.number == pr.number }) {
+            link.prLinks.append(PRLink(number: pr.number, url: pr.url))
+        }
+        if !link.manualOverrides.isBranchDiscoveryBlocked {
+            for found in branches {
+                if link.discoveredBranches?.contains(found.branch) != true {
+                    link.discoveredBranches = (link.discoveredBranches ?? []) + [found.branch]
+                }
+                if let repo = found.repoPath, repo != link.projectPath {
+                    link.discoveredRepos = (link.discoveredRepos ?? [:]).merging([found.branch: repo]) { _, new in new }
+                }
+            }
+        }
+        return link
+    }
+
     /// The new session's first prompt: the role, the card's task, every
     /// earlier stage's summary, and how to hand off in turn.
     public static func prompt(
