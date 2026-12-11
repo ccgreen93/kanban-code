@@ -1295,6 +1295,27 @@ public enum Reducer {
         return stamped
     }
 
+    /// Moves the selection to `cardId`. The opened card is read, and so is
+    /// the card left behind (what it did while open was seen). Upserts the
+    /// opened card even when unchanged, so callers that edited it persist it.
+    static func select(_ cardId: String?, in state: AppState) -> [Effect] {
+        let left = state.selectedCardId
+        state.selectedCardId = cardId
+        let now = Date()
+        var effects: [Effect] = []
+        var ids = [cardId].compactMap { $0 }
+        if let left, left != cardId { ids.append(left) }
+        for id in ids {
+            guard var link = state.links[id] else { continue }
+            // A card left already read needs no write (arrow-key browsing).
+            if id != cardId, !link.isUnread { continue }
+            link.lastOpenedAt = now
+            state.links[id] = link
+            effects.append(.upsertLink(link))
+        }
+        return effects
+    }
+
     static func reduceAction(state: AppState, action: Action) -> [Effect] {
         switch action {
 
@@ -1369,9 +1390,8 @@ public enum Reducer {
             link.launchedAt = .now
             link.updatedAt = .now
             state.links[cardId] = link
-            state.selectedCardId = cardId
             KanbanCodeLog.info("store", "Launch: card=\(cardId.prefix(12)) tmux=\(tmuxName)")
-            return [.upsertLink(link)]
+            return select(cardId, in: state)
 
         case .resumeCard(let cardId):
             guard var link = state.links[cardId] else { return [] }
@@ -1390,9 +1410,8 @@ public enum Reducer {
             link.launchedAt = .now
             link.updatedAt = .now
             state.links[cardId] = link
-            state.selectedCardId = cardId
             KanbanCodeLog.info("store", "Resume: card=\(cardId.prefix(12)) tmux=\(tmuxName)")
-            return [.upsertLink(link)]
+            return select(cardId, in: state)
 
         case .moveCard(let cardId, let column):
             guard var link = state.links[cardId] else { return [] }
@@ -1741,16 +1760,7 @@ public enum Reducer {
             return []
 
         case .selectCard(let cardId):
-            // Leaving a card reads what it did while open, so stamp both.
-            let touched = Set([state.selectedCardId, cardId].compactMap { $0 })
-            state.selectedCardId = cardId
-            let now = Date()
-            return touched.compactMap { id -> Effect? in
-                guard var link = state.links[id] else { return nil }
-                link.lastOpenedAt = now
-                state.links[id] = link
-                return .upsertLink(link)
-            }
+            return select(cardId, in: state)
 
         case .setPaletteOpen(let open):
             state.paletteOpen = open

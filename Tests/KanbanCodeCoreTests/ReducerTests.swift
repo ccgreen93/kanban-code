@@ -1034,6 +1034,83 @@ struct ReducerTests {
         #expect(effects.count == 2)
     }
 
+    @Test("selectCard: deselect and reselect write once; a read card left is not rewritten")
+    func selectCardWritesOnlyWhatChanged() {
+        let past = Date.now.addingTimeInterval(-60)
+        var a = makeLink(id: "a"); a.createdAt = past.addingTimeInterval(-60); a.lastActivity = past
+        var state = stateWith([a, makeLink(id: "b")])
+
+        #expect(Reducer.reduce(state: &state, action: .selectCard(cardId: "a")).count == 1)
+        #expect(Reducer.reduce(state: &state, action: .selectCard(cardId: "a")).count == 1)
+        // "a" is read, so moving to "b" writes only "b".
+        #expect(Reducer.reduce(state: &state, action: .selectCard(cardId: "b")).count == 1)
+
+        state.links["b"]!.lastOpenedAt = past
+        state.links["b"]!.lastActivity = past.addingTimeInterval(30)
+        let effects = Reducer.reduce(state: &state, action: .selectCard(cardId: nil))
+        #expect(effects.count == 1)
+        #expect(!state.links["b"]!.isUnread)
+        #expect(state.selectedCardId == nil)
+    }
+
+    @Test("launchCard and resumeCard mark the card left behind read")
+    func launchAndResumeMarkLeftCardRead() {
+        let past = Date.now.addingTimeInterval(-60)
+        var a = makeLink(id: "a"); a.createdAt = past.addingTimeInterval(-60)
+        let b = makeLink(id: "b", sessionLink: SessionLink(sessionId: "s-b"))
+        var state = stateWith([a, b])
+        state.selectedCardId = "a"
+
+        state.links["a"]!.lastOpenedAt = past
+        state.links["a"]!.lastActivity = past.addingTimeInterval(30)
+        let _ = Reducer.reduce(state: &state, action: .launchCard(
+            cardId: "b", prompt: "p", projectPath: "/test/project",
+            worktreeName: nil, runRemotely: false, commandOverride: nil))
+        #expect(state.selectedCardId == "b")
+        #expect(!state.links["a"]!.isUnread)
+
+        state.selectedCardId = "a"
+        state.links["a"]!.lastOpenedAt = past
+        #expect(state.links["a"]!.isUnread)
+        let _ = Reducer.reduce(state: &state, action: .resumeCard(cardId: "b"))
+        #expect(state.selectedCardId == "b")
+        #expect(!state.links["a"]!.isUnread)
+    }
+
+    @Test("Opening a card another machine owns keeps this machine's read stamp")
+    func selectForeignCardKeepsLastOpened() {
+        var a = makeLink(id: "a"); a.createdAt = .now.addingTimeInterval(-120)
+        a.lastActivity = .now.addingTimeInterval(-60)
+        a.ownerMachine = "machine_other"
+        var state = stateWith([a])
+        state.localMachineId = "machine_here"
+        #expect(state.links["a"]!.isUnread)
+
+        let effects = Reducer.reduce(state: &state, action: .selectCard(cardId: "a"))
+        #expect(!state.links["a"]!.isUnread)
+        guard case .upsertLink(let written)? = effects.first else {
+            Issue.record("expected an upsert"); return
+        }
+        #expect(written.lastOpenedAt != nil)
+        #expect(written.rev == nil) // a local field: nothing to sync
+    }
+
+    @Test("Unread dot: hidden on the open card and behind the spinner, beside Start")
+    func showsUnreadDot() {
+        var link = makeLink(column: .backlog, sessionLink: SessionLink(sessionId: "s1"))
+        link.manualOverrides.column = true
+        link.createdAt = .now.addingTimeInterval(-120)
+        link.lastActivity = .now.addingTimeInterval(-60)
+        let card = KanbanCodeCard(link: link)
+        #expect(card.showsUnreadDot(isOpen: false))
+        #expect(!card.showsUnreadDot(isOpen: true))
+        #expect(card.showsStartButton) // both show
+
+        var launching = link
+        launching.isLaunching = true
+        #expect(!KanbanCodeCard(link: launching).showsUnreadDot(isOpen: false))
+    }
+
     @Test("isUnread: no activity, never opened, opened after activity")
     func linkIsUnread() {
         let t = Date(timeIntervalSince1970: 1000)

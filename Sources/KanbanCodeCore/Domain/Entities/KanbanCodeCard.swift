@@ -92,6 +92,12 @@ public struct KanbanCodeCard: Identifiable, Sendable, Equatable {
         column == .backlog && !showSpinner && !hasRunningSession
     }
 
+    /// Whether the card shows its unread dot: new activity, not the open
+    /// card, and no spinner (that already says it is busy).
+    public func showsUnreadDot(isOpen: Bool) -> Bool {
+        link.isUnread && !isOpen && !showSpinner
+    }
+
     /// Whether the card's session runs: its tmux session is alive.
     public var hasRunningSession: Bool {
         switch sessionStatus {

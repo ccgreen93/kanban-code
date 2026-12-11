@@ -93,9 +93,11 @@ struct CardView: View {
                 if card.showSpinner {
                     ProgressView()
                         .controlSize(.small)
-                } else if card.link.isUnread && !isSelected {
+                }
+                if card.showsUnreadDot(isOpen: isSelected) {
                     UnreadDot()
-                } else if card.showsStartButton {
+                }
+                if card.showsStartButton {
                     Button(action: onStart) {
                         Image(systemName: "play.fill")
                             .font(.app(size: 10))
