@@ -1741,13 +1741,16 @@ public enum Reducer {
             return []
 
         case .selectCard(let cardId):
+            // Leaving a card reads what it did while open, so stamp both.
+            let touched = Set([state.selectedCardId, cardId].compactMap { $0 })
             state.selectedCardId = cardId
-            if let cardId, var link = state.links[cardId] {
-                link.lastOpenedAt = Date()
-                state.links[cardId] = link
-                return [.upsertLink(link)]
+            let now = Date()
+            return touched.compactMap { id -> Effect? in
+                guard var link = state.links[id] else { return nil }
+                link.lastOpenedAt = now
+                state.links[id] = link
+                return .upsertLink(link)
             }
-            return []
 
         case .setPaletteOpen(let open):
             state.paletteOpen = open

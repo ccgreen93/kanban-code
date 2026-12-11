@@ -93,6 +93,8 @@ struct CardView: View {
                 if card.showSpinner {
                     ProgressView()
                         .controlSize(.small)
+                } else if card.link.isUnread && !isSelected {
+                    UnreadDot()
                 } else if card.showsStartButton {
                     Button(action: onStart) {
                         Image(systemName: "play.fill")
@@ -250,6 +252,17 @@ extension CardStatusTone {
         case .done: .green
         case .idle: .blue
         }
+    }
+}
+
+/// New session activity since the card was last opened.
+struct UnreadDot: View {
+    var body: some View {
+        Circle()
+            .fill(Color.accentColor)
+            .frame(width: 7, height: 7)
+            .help("Unread")
+            .accessibilityLabel("Unread")
     }
 }
 

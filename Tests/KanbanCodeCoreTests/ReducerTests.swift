@@ -1013,6 +1013,40 @@ struct ReducerTests {
         #expect(state.selectedCardId == nil)
     }
 
+    @Test("selectCard marks the opened and the left card read")
+    func selectCardMarksRead() {
+        let past = Date.now.addingTimeInterval(-60)
+        var a = makeLink(id: "a"); a.createdAt = past.addingTimeInterval(-60); a.lastActivity = past
+        var b = makeLink(id: "b"); b.createdAt = past.addingTimeInterval(-60); b.lastActivity = past
+        var state = stateWith([a, b])
+        #expect(state.links["a"]!.isUnread && state.links["b"]!.isUnread)
+
+        let _ = Reducer.reduce(state: &state, action: .selectCard(cardId: "a"))
+        #expect(!state.links["a"]!.isUnread)
+        #expect(state.links["b"]!.isUnread)
+
+        // Activity while "a" is open is read once the user moves on.
+        state.links["a"]!.lastOpenedAt = past
+        state.links["a"]!.lastActivity = past.addingTimeInterval(30)
+        #expect(state.links["a"]!.isUnread)
+        let effects = Reducer.reduce(state: &state, action: .selectCard(cardId: "b"))
+        #expect(!state.links["a"]!.isUnread && !state.links["b"]!.isUnread)
+        #expect(effects.count == 2)
+    }
+
+    @Test("isUnread: no activity, never opened, opened after activity")
+    func linkIsUnread() {
+        let t = Date(timeIntervalSince1970: 1000)
+        var link = makeLink(); link.createdAt = t
+        #expect(!link.isUnread)
+        link.lastActivity = t.addingTimeInterval(-1) // discovered old session
+        #expect(!link.isUnread)
+        link.lastActivity = t.addingTimeInterval(1)
+        #expect(link.isUnread)
+        link.lastOpenedAt = t.addingTimeInterval(2)
+        #expect(!link.isUnread)
+    }
+
     // MARK: - Error Handling
 
     @Test("setError sets and clears error")
