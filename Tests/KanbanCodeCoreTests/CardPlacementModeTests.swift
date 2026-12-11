@@ -53,6 +53,13 @@ struct CardPlacementModeTests {
         link.column = .waiting
         #expect(!link.isPlacedByHandoff)
 
+        // Unarchiving parks it in the backlog by the user's hand, whatever placed it before.
+        var archived = Link(column: .allSessions, manuallyArchived: true, prLinks: [PRLink(number: 1, status: .merged)])
+        archived.manualOverrides.columnFromHandoff = true
+        Reducer.unarchive(&archived)
+        UpdateCardColumn.update(link: &archived, activityState: .ended, hasWorktree: false, hasLiveSession: false, placement: .free)
+        #expect(archived.column == .backlog)
+
         link.manualOverrides.columnFromHandoff = false
         let again = try JSONDecoder().decode(ManualOverrides.self, from: JSONEncoder().encode(link.manualOverrides))
         #expect(again.columnFromHandoff == false)

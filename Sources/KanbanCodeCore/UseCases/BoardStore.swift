@@ -1271,6 +1271,7 @@ public enum Reducer {
         if link.column == .allSessions {
             link.column = .backlog
             link.manualOverrides.column = true
+            link.manualOverrides.columnFromHandoff = false
         }
     }
 
@@ -4440,7 +4441,8 @@ public final class BoardStore: @unchecked Sendable {
 
     /// A hand-off starts a new session, so the stage that opened the pull
     /// request is no longer the card's session. Looks through every stage of
-    /// one role card without a PR per pass, again after the next hand-off.
+    /// one role card without a PR per pass, each card at most every 10
+    /// minutes and straight away after its next hand-off.
     private func linkPRsFromRoleStages(links: inout [Link]) async {
         guard ghAdapter != nil else { return }
         let now = ContinuousClock.now
