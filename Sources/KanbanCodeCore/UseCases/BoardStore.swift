@@ -838,6 +838,8 @@ public enum Action: Sendable {
     /// Record a finished role stage and switch the card to the next role,
     /// ready for the fresh session `MasterEngine.handOffRole` starts.
     case applyRoleHandoff(cardId: String, next: Role, summary: String?)
+    /// The pull requests and branches of a handed-off session.
+    case attachHandoffWork(cardId: String, work: RoleHandoff.Work)
     /// Hold a command for the human's approval (nil clears the hold).
     case setPendingGate(cardId: String, gate: PendingGate?)
     /// The human's answer to the held command: approved, it may run once.
@@ -1631,6 +1633,15 @@ public enum Reducer {
         case .applyRoleHandoff(let cardId, let next, let summary):
             guard let link = state.links[cardId] else { return [] }
             let updated = RoleHandoff.apply(to: link, next: next, summary: summary)
+            state.links[cardId] = updated
+            return [.upsertLink(updated)]
+
+        case .attachHandoffWork(let cardId, let work):
+            // Onto the card as it is now: it may have changed while the transcript was read.
+            guard let link = state.links[cardId] else { return [] }
+            var updated = RoleHandoff.attach(work, to: link)
+            guard updated != link else { return [] }
+            updated.updatedAt = .now
             state.links[cardId] = updated
             return [.upsertLink(updated)]
 

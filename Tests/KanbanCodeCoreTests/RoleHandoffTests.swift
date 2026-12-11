@@ -35,6 +35,115 @@ struct RoleHandoffTests {
         return link
     }
 
+    // MARK: - Pull requests
+
+    private func transcript(_ lines: [String]) throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-\(UUID().uuidString).jsonl")
+        try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        return file
+    }
+
+    private let push = #"{"type":"assistant","cwd":"/elsewhere/other","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git push -u origin fix-it"}}]}}"#
+    private func prLink(_ number: Int, url: Bool = true, repository: Bool = true) -> String {
+        var fields = [#""type":"pr-link""#, #""prNumber":\#(number)"#]
+        if url { fields.append(#""prUrl":"https://github.com/o/other/pull/\#(number)""#) }
+        if repository { fields.append(#""prRepository":"o/other""#) }
+        return "{" + fields.joined(separator: ",") + "}"
+    }
+
+    @Test("a handed-off session's recorded PRs and pushed branches stay on the card, dismissed ones do not")
+    func attachesOutgoingWork() async throws {
+        let file = try transcript([
+            push, prLink(10), prLink(11),
+            prLink(12, url: false),                     // the repository names it
+            prLink(13, url: false, repository: false),  // nothing says which repository
+        ])
+        defer { try? FileManager.default.removeItem(at: file) }
+        var card = Link(id: "card_1", projectPath: "/not-a-repo", column: .waiting, source: .manual)
+        card.manualOverrides.dismissedPRs = [11]
+
+        let work = await RoleHandoff.readWork(of: file.path, assistant: .claude, branchesAfter: nil)
+        let after = RoleHandoff.attach(work, to: card)
+
+        #expect(after.prLinks.map(\.number) == [10, 12])
+        #expect(after.prLinks.last?.url == "https://github.com/o/other/pull/12")
+        #expect(after.discoveredBranches == ["fix-it"])
+        #expect(after.discoveredRepos?["fix-it"] == "/elsewhere/other")
+        // Status refresh asks the PR's own repository, not the card's project.
+        #expect(PRRefreshScope.collect(links: [after]).prNumbersByRepoKey == ["github.com/o/other": [10, 12]])
+    }
+
+    @Test("branches stay off a card whose branch discovery was turned off, or whose watermark moved during the read")
+    func respectsBranchBlocks() {
+        let work = RoleHandoff.Work(
+            prs: [PRLink(number: 10, url: "https://github.com/o/other/pull/10")],
+            branches: [JsonlParser.DiscoveredBranch(branch: "fix-it", repoPath: "/elsewhere/other")],
+            branchesAfter: 100)
+        var card = Link(id: "card_1", projectPath: "/repo", column: .waiting, source: .manual)
+
+        card.manualOverrides.branchWatermark = 100
+        #expect(RoleHandoff.attach(work, to: card).discoveredBranches == ["fix-it"])
+
+        card.manualOverrides.branchWatermark = 500  // the worktree was unlinked meanwhile
+        #expect(RoleHandoff.attach(work, to: card).discoveredBranches == nil)
+
+        card.manualOverrides.branchWatermark = 100
+        card.manualOverrides.worktreePath = true
+        let blocked = RoleHandoff.attach(work, to: card)
+        #expect(blocked.discoveredBranches == nil)
+        #expect(blocked.prLinks.map(\.number) == [10])
+    }
+
+    @Test("the work is merged onto the card as it is when it arrives")
+    func reducerMergesOntoLiveCard() throws {
+        var card = Link(id: "card_1", projectPath: "/repo", column: .waiting, source: .manual)
+        card.prLinks = [PRLink(number: 10, url: "https://github.com/o/other/pull/10", title: "Known")]
+        card.discoveredBranches = ["found-meanwhile"]
+        card.manualOverrides.dismissedPRs = [12]  // dismissed while the transcript was read
+        var state = AppState()
+        state.links[card.id] = card
+        let work = RoleHandoff.Work(
+            prs: [10, 12, 14].map { PRLink(number: $0, url: "https://github.com/o/other/pull/\($0)") },
+            branches: [JsonlParser.DiscoveredBranch(branch: "fix-it", repoPath: nil)])
+
+        let effects = Reducer.reduce(state: &state, action: .attachHandoffWork(cardId: card.id, work: work))
+
+        let after = try #require(state.links[card.id])
+        #expect(after.prLinks.map(\.number) == [10, 14])
+        #expect(after.prLinks.first?.title == "Known")
+        #expect(after.discoveredBranches == ["found-meanwhile", "fix-it"])
+        #expect(effects.count == 1)
+        // Nothing new: no write.
+        #expect(Reducer.reduce(state: &state, action: .attachHandoffWork(cardId: card.id, work: work)).isEmpty)
+        #expect(Reducer.reduce(state: &state, action: .attachHandoffWork(cardId: "card_gone", work: work)).isEmpty)
+    }
+
+    @Test("the hand-off reads the outgoing session, which the card no longer links")
+    @MainActor
+    func carriesOverFromOutgoingSession() async throws {
+        let file = try transcript([prLink(10)])
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-home-\(UUID().uuidString)").path
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(atPath: home)
+        }
+        let coordination = CoordinationStore(basePath: home)
+        let store = BoardStore(
+            effectHandler: EffectHandler(coordinationStore: coordination, queuedPromptJournal: QueuedPromptJournal(basePath: home)),
+            discovery: NoSessions(),
+            coordinationStore: coordination
+        )
+        var outgoing = card()
+        outgoing.sessionLink = SessionLink(sessionId: "s-build", sessionPath: file.path)
+        // What `applyRoleHandoff` leaves: the next role, no session yet.
+        let handedOff = RoleHandoff.apply(to: outgoing, next: library.role(named: "review")!, summary: nil)
+        store.dispatch(.createManualTask(handedOff))
+
+        await RoleHandoff.carryOverWork(of: outgoing, into: store)
+
+        #expect(store.state.links[outgoing.id]?.prLinks.map(\.number) == [10])
+    }
+
     // MARK: - Validate
 
     @Test("a worker may follow an auto arrow out of its role")
@@ -246,4 +355,9 @@ struct RoleHandoffTests {
         let both = CardReconciler.reconcile(existing: [handedOff], snapshot: .init(sessions: [old, fresh]))
         #expect(both.first?.sessionLink?.sessionId == "s-review")
     }
+}
+
+private struct NoSessions: SessionDiscovery {
+    func discoverSessions() async throws -> [Session] { [] }
+    func discoverNewOrModified(since: Date) async throws -> [Session] { [] }
 }
