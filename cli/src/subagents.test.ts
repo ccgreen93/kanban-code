@@ -8,6 +8,8 @@ import {
   appliesModelSwitchDirectly,
   assertOwnedSubagent,
   buildNewCardFields,
+  findCardToMove,
+  parseMoveColumn,
   buildSubagentPrompt,
   modelSwitchCommand,
   needsModelSwitchConfirmation,
@@ -276,6 +278,34 @@ describe("kanban new arguments", () => {
     assert.equal(request.operation, "createCard");
     assert.equal(request.backlog, true);
     assert.equal(request.projectPath, "/abs/p");
+  });
+});
+
+describe("kanban move", () => {
+  test("columns are accepted as raw values or board titles", () => {
+    assert.equal(parseMoveColumn("done"), "done");
+    assert.equal(parseMoveColumn("In Progress"), "in_progress");
+    assert.equal(parseMoveColumn("in-review"), "in_review");
+    assert.equal(parseMoveColumn("waiting"), "requires_attention");
+    assert.equal(parseMoveColumn("requires_attention"), "requires_attention");
+    for (const bad of ["archive", "all_sessions", "constructor"]) {
+      assert.throws(() => parseMoveColumn(bad), /Use backlog/);
+    }
+  });
+
+  test("a card is named by id, unique prefix or exact title, never guessed", () => {
+    const links: Link[] = [
+      { ...card("card_abc1"), name: "Fix login" },
+      { ...card("card_abd2"), name: "Fix logout" },
+      { ...card("card_x"), name: "twin" },
+      { ...card("card_y"), name: "Twin" },
+    ];
+    assert.equal(findCardToMove(links, "card_abc1").id, "card_abc1");
+    assert.equal(findCardToMove(links, "card_abd").id, "card_abd2");
+    assert.equal(findCardToMove(links, "fix LOGIN").id, "card_abc1");
+    assert.throws(() => findCardToMove(links, "card_ab"), /matches 2 cards/);
+    assert.throws(() => findCardToMove(links, "twin"), /matches 2 cards/);
+    assert.throws(() => findCardToMove(links, "Fix"), /was not found/);
   });
 });
 

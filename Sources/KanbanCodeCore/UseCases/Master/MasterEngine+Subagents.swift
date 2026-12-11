@@ -80,6 +80,9 @@ extension MasterEngine {
         if request.operation == .createCard {
             return try await createCard(request)
         }
+        if request.operation == .moveCard {
+            return try await moveCardToColumn(request)
+        }
         guard let parent = await waitForCard(request.parentCardId) else {
             throw SubagentCommandExecutionError.cardNotFound(request.parentCardId)
         }
@@ -115,6 +118,8 @@ extension MasterEngine {
             return try checkRoleGate(request)
         case .createCard:
             return try await createCard(request)
+        case .moveCard:
+            return try await moveCardToColumn(request)
         case .setContextThreshold:
             let child = try ownedSubagent(from: parent.id, targetId: request.cardId)
             // The child's own assistant decides this, not whatever the parent runs.
@@ -365,6 +370,41 @@ extension MasterEngine {
             throw SubagentCommandExecutionError.promptDelivery(cardId: card.id, reason: deliveryError)
         }
         return card.id
+    }
+
+    /// `kanban move`: the CLI's drag and drop.
+    private func moveCardToColumn(_ request: SubagentCommandRequest) async throws -> String {
+        guard let column = request.column.flatMap(KanbanCodeColumn.init(rawValue:)),
+              CardMovePolicy.columns.contains(column) else {
+            throw SubagentCommandExecutionError.refused(
+                "Unknown column \"\(request.column ?? "")\". Use one of: "
+                    + CardMovePolicy.columns.map(\.rawValue).joined(separator: ", "))
+        }
+        guard let requester = await waitForCard(request.parentCardId) else {
+            throw SubagentCommandExecutionError.cardNotFound(request.parentCardId)
+        }
+        let targetId = request.cardId ?? requester.id
+        guard let target = await waitForCard(targetId) else {
+            throw SubagentCommandExecutionError.cardNotFound(targetId)
+        }
+        guard store.state.isOwnedLocally(target) else {
+            throw SubagentCommandExecutionError.refused(
+                "Card \(targetId) runs on another machine; move it there.")
+        }
+        if let refusal = CardMovePolicy.refusal(
+            requesterId: requester.id,
+            requesterControls: RoleLibrary.load().role(named: requester.role)?.controls == true,
+            target: target,
+            column: column,
+            placement: store.state.cardPlacement
+        ) {
+            throw SubagentCommandExecutionError.refused(refusal)
+        }
+        store.dispatch(.moveCard(cardId: target.id, to: column))
+        await waitForPersistedLink(cardId: target.id, reaching: "column \(column.rawValue)") {
+            $0.column == column
+        }
+        return target.id
     }
 
     /// Reconciliation never moves a card off a session it already has, so a card

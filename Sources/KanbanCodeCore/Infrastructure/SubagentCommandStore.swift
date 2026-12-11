@@ -27,6 +27,35 @@ public enum SubagentCommandOperation: String, Codable, Sendable {
     /// session for a separate piece of work). Unlike `spawn` it has no owner,
     /// shares no checkout by default, and is not bound by the subagent depth.
     case createCard
+    /// `kanban move`: put a card (`cardId`) in a lane (`column`), as a drag
+    /// on the board does.
+    case moveCard
+}
+
+/// Who may move a card with `kanban move`, and where the move would hold.
+public enum CardMovePolicy {
+    public static let columns: [KanbanCodeColumn] = [.backlog, .inProgress, .waiting, .inReview, .done]
+
+    public static func refusal(
+        requesterId: String,
+        requesterControls: Bool,
+        target: Link,
+        column: KanbanCodeColumn,
+        placement: CardPlacementMode
+    ) -> String? {
+        if target.id != requesterId, !requesterControls {
+            return "Only a card whose role controls other cards (controls: true) can move another card. "
+                + "You can move your own."
+        }
+        // Strict placement recomputes the lane from the session and its pull
+        // requests, so only these two would hold.
+        if placement == .strict, column != .backlog, !(column == .done && target.allPRsDone) {
+            return "The board uses Strict card placement, which would move this card straight back out of "
+                + "\(column.displayName). Only Backlog, or Done once its pull requests are merged or closed, "
+                + "would hold. The human can switch the board to Free placement."
+        }
+        return nil
+    }
 }
 
 /// Who may start new cards with `kanban new`, and how many.
@@ -114,6 +143,8 @@ public struct SubagentCommandRequest: Codable, Sendable, Equatable {
     public let projectPath: String?
     /// A new card created but not started: it waits in the backlog.
     public let backlog: Bool?
+    /// Lane a `moveCard` puts the card in, as a `KanbanCodeColumn` raw value.
+    public let column: String?
     /// Current branch of the checkout a gated command runs in.
     public let branch: String?
 
@@ -135,6 +166,7 @@ public struct SubagentCommandRequest: Codable, Sendable, Equatable {
         role: String? = nil,
         projectPath: String? = nil,
         backlog: Bool? = nil,
+        column: String? = nil,
         branch: String? = nil
     ) {
         self.id = id
@@ -154,6 +186,7 @@ public struct SubagentCommandRequest: Codable, Sendable, Equatable {
         self.role = role
         self.projectPath = projectPath
         self.backlog = backlog
+        self.column = column
         self.branch = branch
     }
 }

@@ -115,6 +115,8 @@ import {
   descendantIds,
   kanbanCodeIsRunning,
   buildNewCardFields,
+  findCardToMove,
+  parseMoveColumn,
   makeSubagentRequest,
   missingForkSessionError,
   appliesModelSwitchDirectly,
@@ -1981,6 +1983,45 @@ started. Without --project the card works in this card's project folder.
       } else {
         console.log(`${opts.backlog ? "Created backlog card" : "Started card"} ${response.cardId}`);
       }
+    } catch (error) {
+      console.error(String(error instanceof Error ? error.message : error));
+      process.exitCode = 1;
+    }
+  });
+
+program
+  .command("move")
+  .description("Move a card to another column")
+  .argument("<card>", "Card id, unique id prefix, or exact title; give only a column to move this card")
+  .argument("[column]", "backlog, in-progress, waiting, in-review, or done")
+  .addHelpText(
+    "after",
+    `
+
+  kanban move done                    # this card
+  kanban move card_abc123 done        # another card (control roles only)
+  kanban move "fix the login" in-review
+
+The move counts as a drag on the board. Any card may move itself; moving another
+needs a role with \`controls: true\`. In Strict card placement only backlog, or
+done once the card's pull requests are merged or closed, is accepted.
+Kanban Code must be running.
+`
+  )
+  .action(async (first: string, second: string | undefined) => {
+    try {
+      const links = readLinks();
+      const caller = currentCardOrThrow(links);
+      const column = parseMoveColumn(second ?? first);
+      const target = second === undefined ? caller : findCardToMove(links, first);
+      if (!kanbanCodeIsRunning()) {
+        throw new Error("Kanban Code is not running. Start it, then move the card again.");
+      }
+      const response = await submitSubagentRequest(
+        makeSubagentRequest("moveCard", caller.id, { cardId: target.id, column })
+      );
+      if (!response.ok) throw new Error(response.error ?? "Kanban Code rejected the move.");
+      console.log(`Moved ${target.id} to ${second ?? first}`);
     } catch (error) {
       console.error(String(error instanceof Error ? error.message : error));
       process.exitCode = 1;

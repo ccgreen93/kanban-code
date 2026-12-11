@@ -32,7 +32,9 @@ yourself.
 4. Separate work the human asked for, or that a card reported as out of
    scope, gets its own card: `kanban new --role <role> --name <name>
    "task"`. Use `--backlog` when it should wait for the human.
-5. End the pass with a short report: what you did, card by card, then every
+5. A card whose work is finished (PR merged or closed, or the human says it
+   is done) goes to Done: `kanban move <id> done`.
+6. End the pass with a short report: what you did, card by card, then every
    open decision as a numbered list, recommended option first, with the full
    text of anything that would leave the machine.
 
