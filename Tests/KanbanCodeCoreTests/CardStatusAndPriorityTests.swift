@@ -95,6 +95,35 @@ struct CardStatusAndPriorityTests {
         #expect(await state(after: "Stop", ago: days, messageAgo: days + 0.5, touchedAgo: 1) == .needsAttention)
     }
 
+    @Test("A compaction while idle answers nothing; touches after it are not work")
+    func compactionIsNotAnAnswer() async throws {
+        // The session went idle at its prompt, then compacted: Claude writes
+        // the summary as a user message after the last hook, and later keeps
+        // appending metadata lines that bump the file's mtime.
+        for (event, type) in [("Notification", "idle_prompt"), ("Stop", nil)] as [(String, String?)] {
+            let detector = ClaudeCodeActivityDetector()
+            let idleSince = Date.now.addingTimeInterval(-3600)
+            await detector.handleHookEvent(HookEvent(
+                sessionId: "s1", eventName: event, notificationType: type, timestamp: idleSince))
+            await detector.handleHookEvent(HookEvent(
+                sessionId: "s1", eventName: "SessionStart", source: "compact",
+                timestamp: idleSince.addingTimeInterval(600)))
+
+            let dir = NSTemporaryDirectory() + "kanban-code-compact-\(UUID().uuidString)"
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            let path = (dir as NSString).appendingPathComponent("t.jsonl")
+            let text = TranscriptFixture.message(at: idleSince.addingTimeInterval(-60))
+                + TranscriptFixture.compactSummary(at: idleSince.addingTimeInterval(600))
+                + "{\"type\":\"attachment\",\"sessionId\":\"s1\",\"timestamp\":\"\(TranscriptFixture.stamp(idleSince.addingTimeInterval(600)))\"}\n"
+                + "{\"type\":\"bridge-session\",\"sessionId\":\"s1\"}\n"
+            try text.write(toFile: path, atomically: true, encoding: .utf8)
+            _ = await detector.pollActivity(sessionPaths: ["s1": path])
+
+            #expect(await detector.activityState(for: "s1") == .needsAttention, "after \(event)")
+        }
+    }
+
     @Test("The newest message is found past large lines and trailing metadata")
     func readsNewestMessage() throws {
         let dir = NSTemporaryDirectory() + "kanban-code-stamp-\(UUID().uuidString)"
@@ -189,6 +218,10 @@ enum TranscriptFixture {
 
     static func message(at date: Date, text: String = "ok") -> String {
         "{\"type\":\"assistant\",\"sessionId\":\"s1\",\"timestamp\":\"\(stamp(date))\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"\(text)\"}]}}\n"
+    }
+
+    static func compactSummary(at date: Date) -> String {
+        "{\"type\":\"user\",\"isCompactSummary\":true,\"sessionId\":\"s1\",\"timestamp\":\"\(stamp(date))\",\"message\":{\"role\":\"user\",\"content\":\"This session is being continued from a previous conversation.\"}}\n"
     }
 
     static func systemLine(at date: Date) -> String {
