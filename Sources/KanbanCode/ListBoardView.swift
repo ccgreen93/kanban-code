@@ -180,7 +180,7 @@ struct ListBoardView: View {
         ListCardRowView(
             card: card,
             isSelected: store.state.highlightsCardRow(card.id),
-            showsLiveDot: store.state.cardPlacement == .free && store.state.isLive(card),
+            isOpen: store.state.selectedCardId == card.id,
             onCopyConversationMarkdown: { onCopyConversationMarkdown(card.id) },
             subagentCount: descendantCounts[card.id] ?? 0,
             activeDirectSubagentCount: activeSubagentCardsByParent[card.id]?.count ?? 0,
@@ -605,7 +605,7 @@ private struct ListBoardSectionView: View {
         ListCardRowView(
             card: card,
             isSelected: card.id == selectedCardId,
-            showsLiveDot: state.cardPlacement == .free && state.isLive(card),
+            isOpen: state.selectedCardId == card.id,
             onCopyConversationMarkdown: { onCopyConversationMarkdown(card.id) },
             subagentCount: descendantCounts[card.id] ?? 0,
             activeDirectSubagentCount: subagentsByParent[card.id]?.count ?? 0,
@@ -841,9 +841,9 @@ private func conversationRows(for cardId: String, in state: AppState) -> some Vi
 private struct ListCardRowView: View {
     let card: KanbanCodeCard
     let isSelected: Bool
-    /// Free placement lists no Live section, so a running session shows as
-    /// a dot on its row.
-    var showsLiveDot: Bool = false
+    /// The card is open, even when one of its conversations holds the
+    /// highlight instead of the row.
+    let isOpen: Bool
     let onCopyConversationMarkdown: () -> Void
     let subagentCount: Int
     let activeDirectSubagentCount: Int
@@ -925,12 +925,11 @@ private struct ListCardRowView: View {
             if card.showSpinner {
                 ProgressView()
                     .controlSize(.small)
-            } else if showsLiveDot {
-                Circle()
-                    .fill(SidebarSectionKind.live.accentColor)
-                    .frame(width: 7, height: 7)
-                    .help("Session running")
-            } else if card.showsStartButton {
+            }
+            if card.showsUnreadDot(isOpen: isOpen) {
+                UnreadDot()
+            }
+            if card.showsStartButton {
                 Button(action: onStart) {
                     Image(systemName: "play.fill")
                         .font(.app(size: 10))
@@ -1011,7 +1010,7 @@ private extension View {
 extension SidebarSectionKind {
     var accentColor: Color {
         switch self {
-        case .agents: .purple
+        case .agents: .pink
         case .pinned: .secondary
         case .live: .mint
         case .column(let column): column.accentColor

@@ -453,15 +453,18 @@ extension Reducer {
             let owned = state.isOwnedLocally(old ?? after)
             if !owned, let old {
                 if !allowsForeign {
+                    // When this machine opened the card stays: it never travels.
+                    var kept = old
+                    kept.lastOpenedAt = after.lastOpenedAt
                     // The master that polls GitHub keeps every card's pull
                     // requests, its own or not; nothing else a background
                     // pass does touches a card another master runs.
                     guard case .reconciled = action, state.isPRPollingLeader, old.prLinks != after.prLinks else {
-                        state.links[id] = old
+                        state.links[id] = kept
                         linksRewritten = true
                         return
                     }
-                    link = old
+                    link = kept
                     link.prLinks = after.prLinks
                 }
                 LinkSync.copyOwned(from: old, to: &link)
