@@ -107,7 +107,13 @@ SwiftUI.
   of the terminal. Unfocused items show one line of context.
 - Clicking an item focuses it. **Open** (⏎ / double-click) selects the card and shows its full
   detail in the **existing inspector** (`inspectorContent`), exactly as the kanban board does.
-  The user stays in Triage.
+  The user stays in Triage. The inspector opens on **History** (the chat view) for a card with a
+  session, so a question shows as buttons (`AskUserQuestionCard`); an answer goes through
+  `AppServices.answerCard`, falling back to a queued prompt, the same path as everywhere else. The
+  setting **Settings → General → Triage** (`triage.historyOnRight`, on by default) turns this off,
+  and the inspector then opens on the Terminal like the board does. The board and List keep their
+  default tab either way. Only cards that are *opened* are shown on the right; moving focus with
+  `j`/`k` does not select a card.
 - The Agents & Channels rail (`boardRailHidden`) shows on the left exactly as it does on the
   kanban board, and ⌘B toggles it the same way.
 - Empty state: "Nothing is waiting on you." plus the Running strip, so it is clear that agents
@@ -134,6 +140,7 @@ SwiftUI.
 | Reply | `r`, or type in the composer; `⌘⏎` sends | same path as `ConversationViews.send`: dispatch `.addQueuedPrompt(..., placement: .back)` then `.sendQueuedPrompt` with `humanWrittenAt: .now` |
 | Answer an attention option | `1`…`9` for options in order | `AppServices.resolveAttention(id, option, nil, false)`. Requests with `requiresBiometry` or a `vault` / `unseal` payload **do not** resolve inline: the button opens the existing `AttentionDetailSheet` (`.kanbanCodeShowAttention`) |
 | Open card | `⏎` / `o` | `.selectCard(cardId:)`; opens the inspector |
+| Terminal / History | `t` | opens the focused card on its Terminal; on the card already open, flips its inspector between History and Terminal. The terminal then takes the keyboard (click out or switch card to get the Triage keys back). After `t`, cards keep opening on the Terminal until `t` flips back to History or `⏎` opens a card |
 | Open in expanded mode | `⇧⏎` | select the card, then switch to List mode |
 | Snooze | `s` (15 m), `⇧S` (menu: 1 h / until it changes / tomorrow 9 am) | `.snoozeTriage(cardId:snooze:)` (new) |
 | Archive | `⌘⇧A` | the existing `archiveCard` with its confirmation |

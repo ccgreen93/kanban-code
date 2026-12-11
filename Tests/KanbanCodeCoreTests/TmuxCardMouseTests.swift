@@ -51,7 +51,10 @@ struct TmuxCardMouseTests {
             try await adapter.run(["display-message", "-p", "-t", "card", format]).stdout
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        #expect(try await value("#{mouse} #{@kanban_card} #{history_limit}") == "1 1 \(TmuxCardMouse.historyLimit)")
+        #expect(try await value("#{mouse} #{@kanban_card}") == "1 1")
+        // The option, not #{history_limit}: older tmux keeps the limit an existing pane was made with.
+        let limit = try await adapter.run(["show-options", "-v", "-t", "card", "history-limit"]).stdout
+        #expect(limit.trimmingCharacters(in: .whitespacesAndNewlines) == "\(TmuxCardMouse.historyLimit)")
 
         var listKeys: [String: String] = [:]
         for table in TmuxCardMouse.tables {

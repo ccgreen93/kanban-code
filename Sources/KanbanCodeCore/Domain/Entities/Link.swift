@@ -203,6 +203,12 @@ public struct Link: Identifiable, Codable, Sendable, Equatable {
     public var updatedAt: Date
     public var lastActivity: Date?
     public var lastOpenedAt: Date?
+    /// Session activity since the card was last opened. A card never opened
+    /// counts from its creation, so old discovered sessions start read.
+    public var isUnread: Bool {
+        guard let lastActivity else { return false }
+        return lastActivity > (lastOpenedAt ?? createdAt)
+    }
     public var manualOverrides: ManualOverrides
     public var manuallyArchived: Bool
     public var source: LinkSource

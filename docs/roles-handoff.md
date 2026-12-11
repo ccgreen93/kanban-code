@@ -27,7 +27,8 @@ issues from Linear.
 1. **The role is a card field (`Link.role`); columns stay automatic** in
    strict placement. In **free placement** a hand-off moves the card to
    the next role's `column` (triage → Backlog; spec, build-lite, build →
-   In Progress; review → In Review; merge → Done).
+   In Progress; review → In Review; merge → In Review, since 2026-12-09:
+   the human drags it to Done after merging).
 2. **The worker triggers hand-offs** (`kanban role handoff`); the human
    approves only `ask` edges.
 3. **One card per work item**, roles in sequence on it; subagents only for

@@ -850,6 +850,7 @@ struct GeneralSettingsView: View {
 
     @AppStorage("preferredEditorBundleId") private var editorBundleId: String = "dev.zed.Zed"
     @AppStorage("uiTextSize") private var uiTextSize: Int = 1
+    @AppStorage(triageHistoryKey) private var triageHistory = true
     @AppStorage("sessionDetailFontSize") private var sessionDetailFontSize: Double = Double(TerminalCache.defaultFontSize)
     @AppStorage(TerminalCache.fontFamilyKey) private var terminalFontFamily: String = ""
     @AppStorage(TerminalCache.cursorShapeKey) private var terminalCursorShape: String = "bar"
@@ -884,6 +885,13 @@ struct GeneralSettingsView: View {
                         .tag(editor.bundleId)
                     }
                 }
+            }
+
+            Section("Triage") {
+                Toggle("Show History, not Terminal, on the right", isOn: $triageHistory)
+                Text("In Triage, an opened card shows its conversation, where questions have buttons. Press T in Triage to flip to the terminal.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Appearance") {

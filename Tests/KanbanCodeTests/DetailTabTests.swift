@@ -32,4 +32,18 @@ struct DetailTabTests {
         #expect(DetailTab.available(for: KanbanCodeCard(link: link)) == [.terminal, .history, .pullRequest])
         #expect(DetailTab.pullRequest.title == "Pull Request")
     }
+
+    @Test("Triage opens a card with a session on History; other views keep their default")
+    func historyFirst() {
+        var link = Link(id: "c1")
+        link.sessionLink = SessionLink(sessionId: "s1")
+        let card = KanbanCodeCard(link: link)
+
+        #expect(DetailTab.initialTab(for: card) == .terminal)
+        #expect(DetailTab.initialTab(for: card, historyFirst: true) == .history)
+
+        var issueOnly = Link(id: "c2")
+        issueOnly.issueLink = IssueLink(number: 7, url: "https://github.com/acme/repo/issues/7", title: "x")
+        #expect(DetailTab.initialTab(for: KanbanCodeCard(link: issueOnly), historyFirst: true) == .issue)
+    }
 }
