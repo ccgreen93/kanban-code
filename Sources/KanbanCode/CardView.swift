@@ -261,7 +261,7 @@ extension CardStatusTone {
 struct UnreadDot: View {
     var body: some View {
         Circle()
-            .fill(Color.accentColor)
+            .fill(SidebarSectionKind.live.accentColor)
             .frame(width: 7, height: 7)
             .help("Unread")
             .accessibilityLabel("Unread")
