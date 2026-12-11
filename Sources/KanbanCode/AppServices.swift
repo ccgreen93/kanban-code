@@ -42,7 +42,8 @@ enum AppServices {
            let rushId = RushSessionName.rushId(fromName: sessionName),
            let target = sshTargets[machine] {
             let script = TerminalCache.remoteRushScript(
-                target: target, id: rushId, readyMarker: remoteReadyMarkerPath(for: sessionName))
+                target: target, id: rushId, readyMarker: remoteReadyMarkerPath(for: sessionName),
+                connectTimeoutSeconds: sshConnectTimeouts[machine])
             return [shell, "-l", "-c", script]
         }
         if let machine = machine(forSession: sessionName) {
@@ -51,7 +52,8 @@ enum AppServices {
                 machine: machine,
                 session: sessionName,
                 readyMarker: remoteReadyMarkerPath(for: sessionName),
-                sshTargets: sshTargets
+                sshTargets: sshTargets,
+                sshConnectTimeouts: sshConnectTimeouts
             )
             return [shell, "-l", "-c", script]
         }
@@ -145,15 +147,29 @@ enum AppServices {
         ShellCommand.findExecutable("boxd") ?? "boxd"
     }
 
+    /// Complete ssh machines of the settings.
+    private static var settingsSshMachines: [SshMachine] {
+        let path = NSHomeDirectory() + "/.kanban-code/settings.json"
+        let settings = FileManager.default.contents(atPath: path).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) }
+        return (settings?.boxd?.sshMachines ?? []).filter(\.isComplete)
+    }
+
     /// Ssh machines of the settings, machine name to ssh target, for the
     /// terminals that attach to sessions on them.
     static var sshTargets: [String: String] {
-        let path = NSHomeDirectory() + "/.kanban-code/settings.json"
-        let settings = FileManager.default.contents(atPath: path).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) }
-        let machines = settings?.boxd?.sshMachines ?? []
         var targets: [String: String] = [:]
-        for machine in machines where machine.isComplete { targets[machine.name] = machine.target }
+        for machine in settingsSshMachines { targets[machine.name] = machine.target }
         return targets
+    }
+
+    /// Connect timeouts of the ssh machines that set one, machine name to
+    /// seconds, so an attach waits as long as the launch does.
+    static var sshConnectTimeouts: [String: Int] {
+        var timeouts: [String: Int] = [:]
+        for machine in settingsSshMachines {
+            if let seconds = machine.connectTimeoutSeconds { timeouts[machine.name] = seconds }
+        }
+        return timeouts
     }
 
     // MARK: - Remote session readiness

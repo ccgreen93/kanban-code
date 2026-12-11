@@ -327,7 +327,8 @@ final class BatchedTerminalView: LocalProcessTerminalView {
         let text = clipboard.string(forType: .string)
         if text == nil, let session = enclosingSessionName(),
            case .upload(let route) = TerminalPastePlan.plan(
-               hasText: false, hasImage: Self.hasImage(clipboard), route: AppServices.terminalImageRoute(forSession: session)),
+               hasText: false, hasImage: Self.hasImage(clipboard),
+               route: AppServices.terminalImageRoute(forSession: session), isRush: RushSessionName.isRush(session)),
            let data = Self.pngData(from: clipboard),
            pasteImage(data, session: session, route: route) {
             return
@@ -348,23 +349,39 @@ final class BatchedTerminalView: LocalProcessTerminalView {
         send(data: pasteEnd[0...])
     }
 
-    /// An image pasted into the terminal of a session that runs somewhere
-    /// else. The assistant there reads the clipboard of its own machine,
-    /// which has nothing, so the bytes go to that machine and the paste
-    /// types the path of the file there, as a dropped file does. False when
-    /// nothing can carry the bytes.
+    /// An image pasted into a terminal whose assistant can't read this
+    /// Mac's clipboard: it runs somewhere else, or under rush. The bytes are
+    /// stored as a file where it runs and the paste types the path of that
+    /// file, as a dropped file does. False when nothing can carry the bytes.
     private func pasteImage(_ data: Data, session: String, route: TerminalImageRoute) -> Bool {
+        let isRush = RushSessionName.isRush(session)
+        let throughTerminal = TerminalPastePlan.typesPathInTerminal(route: route, isRush: isRush)
+        let deliver: @MainActor (String) async throws -> Void = { [weak self] path in
+            if throughTerminal {
+                // Typed through the terminal's own stream, the way keystrokes go.
+                self?.sendBracketedPaste(text: path + " ")
+            } else {
+                // Pasted through the tmux server of the machine, which runs
+                // after the upload on the same bridge, so the assistant
+                // finds the file when it checks the pasted path.
+                try await AppServices.tmux.pasteText(to: session, text: path + " ")
+            }
+        }
         switch route {
         case .local:
-            return false
+            do {
+                let home = (NSHomeDirectory() as NSString).appendingPathComponent(".kanban-code")
+                let path = try PastedImages.store(data, kanbanHome: home)
+                sendBracketedPaste(text: path + " ")
+            } catch {
+                Self.reportPasteFailure(session: session, place: "this Mac", error: error)
+            }
+            return true
         case .peer(let machineId, let cardId):
             let engine = AppComposition.shared.engine
-            Task { [weak self] in
+            Task { @MainActor in
                 do {
-                    let remotePath = try await engine.uploadPastedImage(cardId: cardId, data: data)
-                    // Typed through the terminal's own stream to the owner,
-                    // the way keystrokes go.
-                    self?.sendBracketedPaste(text: remotePath + " ")
+                    try await deliver(try await engine.uploadPastedImage(cardId: cardId, data: data))
                 } catch {
                     Self.reportPasteFailure(session: session, place: engine.peerDisplayName(machineId), error: error)
                 }
@@ -372,13 +389,9 @@ final class BatchedTerminalView: LocalProcessTerminalView {
             return true
         case .machine(let machine):
             guard let supervisor = AppServices.boxdSupervisor else { return false }
-            Task {
+            Task { @MainActor in
                 do {
-                    let remotePath = try await supervisor.uploadPastedImage(machineName: machine, data: data)
-                    // Pasted through the tmux server of the machine, which runs
-                    // after the upload on the same bridge, so the assistant
-                    // finds the file when it checks the pasted path.
-                    try await AppServices.tmux.pasteText(to: session, text: remotePath + " ")
+                    try await deliver(try await supervisor.uploadPastedImage(machineName: machine, data: data))
                 } catch {
                     Self.reportPasteFailure(session: session, place: machine, error: error)
                 }
@@ -1197,14 +1210,16 @@ final class TerminalCache {
                   let rushId = RushSessionName.rushId(fromName: sessionName),
                   let target = AppServices.sshTargets[machine] {
             script = Self.remoteRushScript(
-                target: target, id: rushId, readyMarker: AppServices.remoteReadyMarkerPath(for: sessionName))
+                target: target, id: rushId, readyMarker: AppServices.remoteReadyMarkerPath(for: sessionName),
+                connectTimeoutSeconds: AppServices.sshConnectTimeouts[machine])
         } else if let machine = AppServices.machine(forSession: sessionName) {
             script = Self.remoteAttachScript(
                 boxd: AppServices.boxdPath,
                 machine: machine,
                 session: sessionName,
                 readyMarker: AppServices.remoteReadyMarkerPath(for: sessionName),
-                sshTargets: AppServices.sshTargets
+                sshTargets: AppServices.sshTargets,
+                sshConnectTimeouts: AppServices.sshConnectTimeouts
             )
         } else if AppServices.isRemoteSessionExpected(sessionName) {
             // The launch has not reached its machine yet; the marker names it.
@@ -1213,7 +1228,8 @@ final class TerminalCache {
                 machine: nil,
                 session: sessionName,
                 readyMarker: AppServices.remoteReadyMarkerPath(for: sessionName),
-                sshTargets: AppServices.sshTargets
+                sshTargets: AppServices.sshTargets,
+                sshConnectTimeouts: AppServices.sshConnectTimeouts
             )
         } else if let rushId = RushSessionName.rushId(fromName: sessionName) {
             script = Self.rushScript(rush: RushCliAdapter.findExecutable(), id: rushId)
@@ -1268,7 +1284,7 @@ final class TerminalCache {
     /// resizes, and it returns the exit status of the command, so the same
     /// statuses drive the loop (`noSessionStatus` for a missing session, 255
     /// for a connection that failed).
-    static func remoteAttachScript(boxd: String, machine: String?, session: String, readyMarker: String? = nil, sshTargets: [String: String] = [:]) -> String {
+    static func remoteAttachScript(boxd: String, machine: String?, session: String, readyMarker: String? = nil, sshTargets: [String: String] = [:], sshConnectTimeouts: [String: Int] = [:]) -> String {
         let quote = { (value: String) in "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         let fallback = quote(machine ?? "")
         let program = expectProgram(boxd: boxd, session: session)
@@ -1277,13 +1293,21 @@ final class TerminalCache {
         if sshTargets.isEmpty {
             attach = "\(boxdAttach); [ $r -eq 0 ] && break"
         } else {
+            // A machine with its own connect timeout sets `ct` in its case;
+            // without any, the timeout stays the literal default.
+            let custom = sshTargets.keys.contains { sshConnectTimeouts[$0] != nil }
             let cases = sshTargets.sorted { $0.key < $1.key }
-                .map { "\(quote($0.key))) t=\(quote($0.value));;" }
+                .map { name, target -> String in
+                    let timeout = sshConnectTimeouts[name].map { " ct=\(SshMachine.clampedConnectTimeoutSeconds($0));" } ?? ""
+                    return "\(quote(name))) t=\(quote(target));\(timeout);"
+                }
                 .joined(separator: " ")
             let remote = "tmux has-session -t \(quote(session)) 2>/dev/null || exit \(noSessionStatus); "
                 + "COLORTERM=truecolor exec tmux -u -T hyperlinks attach-session -t \(quote(session))"
-            let ssh = "/usr/bin/ssh -tt -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \"$t\" -- \(quote(remote)); r=$?"
-            attach = "t=; case \"$m\" in \(cases) esac; if [ -n \"$t\" ]; then \(ssh); else \(boxdAttach); fi; [ $r -eq 0 ] && break"
+            let connectTimeout = custom ? "$ct" : "\(SshMachine.defaultConnectTimeoutSeconds)"
+            let ssh = "/usr/bin/ssh -tt -o BatchMode=yes -o ConnectTimeout=\(connectTimeout) -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \"$t\" -- \(quote(remote)); r=$?"
+            let reset = custom ? "t=; ct=\(SshMachine.defaultConnectTimeoutSeconds);" : "t=;"
+            attach = "\(reset) case \"$m\" in \(cases) esac; if [ -n \"$t\" ]; then \(ssh); else \(boxdAttach); fi; [ $r -eq 0 ] && break"
         }
         // A missing session counts against the tries, a failed connection
         // only waits a little longer.
@@ -1374,11 +1398,11 @@ final class TerminalCache {
     /// like `remoteAttachScript`, and opens the view again when it is quit
     /// or the connection drops. ssh passes TERM on; COLORTERM it does not,
     /// so it is set on the machine.
-    static func remoteRushScript(target: String, id: String, readyMarker: String?) -> String {
+    static func remoteRushScript(target: String, id: String, readyMarker: String?, connectTimeoutSeconds: Int? = nil) -> String {
         let quote = { (value: String) in "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         let remote = "PATH=\"$PATH:/usr/local/bin:$HOME/.local/bin:$HOME/go/bin\" COLORTERM=truecolor; "
             + "export COLORTERM \(RushCliAdapter.copyOnSelectOff); \(RushCliAdapter.remoteOpenScript(id: id))"
-        let ssh = "/usr/bin/ssh -tt -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "
+        let ssh = "/usr/bin/ssh -tt -o BatchMode=yes -o ConnectTimeout=\(SshMachine.clampedConnectTimeoutSeconds(connectTimeoutSeconds)) -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "
             + "\(quote(target)) -- \(quote(remote))"
         let wait = readyMarker.map { "for i in $(seq 1 2400); do [ -e \(quote($0)) ] && break; sleep 0.5; done; " } ?? ""
         return wait + "while :; do \(ssh); sleep 1; done"

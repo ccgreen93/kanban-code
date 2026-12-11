@@ -47,15 +47,19 @@ public struct PeerCardState: Sendable, Equatable {
     public var conversations: [RemoteConversation]
     /// Its assistant stopped on a usage limit, as the owner reports it.
     public var usageLimit: RemoteUsageLimit?
+    /// The Laze agent of its session, as the owner knows it.
+    public var lazeAgent: RemoteLazeAgent?
 
     public init(isLive: Bool, isBusy: Bool, queue: [QueuedPrompt] = [], status: RemoteSessionStatus? = nil,
-                conversations: [RemoteConversation] = [], usageLimit: RemoteUsageLimit? = nil) {
+                conversations: [RemoteConversation] = [], usageLimit: RemoteUsageLimit? = nil,
+                lazeAgent: RemoteLazeAgent? = nil) {
         self.isLive = isLive
         self.isBusy = isBusy
         self.queue = queue
         self.status = status
         self.conversations = conversations
         self.usageLimit = usageLimit
+        self.lazeAgent = lazeAgent
     }
 }
 
@@ -120,10 +124,18 @@ public final class AppState: @unchecked Sendable {
     /// Claude's statusline rather than derived from the card, so an in-session
     /// `/model` switch shows up.
     public var sessionModels: [String: String] = [:] { didSet { cardInputsVersion &+= 1 } }
+    /// sessionId → the Laze agent that listens in that session on this
+    /// master (`LazeAgentDirectory`).
+    public var lazeAgents: [String: RemoteLazeAgent] = [:] { didSet { cardInputsVersion &+= 1 } }
+    /// The board hides the cards agents created (`Link.isAgentCreated`).
+    public var hidesAgentCards = false { didSet { cardInputsVersion &+= 1 } }
     public var tmuxSessions: Set<String> = [] { didSet { cardInputsVersion &+= 1 } }  // live tmux names
     /// Messages queued in each live rush host, by session name; hosts with
     /// an empty queue are left out.
     public var rushQueues: [String: [String]] = [:]
+    /// The title last sent to each rush host by `/rename`, by session name,
+    /// so a host attached to its card again is not renamed twice.
+    public var rushSessionTitles: [String: String] = [:]
     /// What each blocked rush host waits on, by session name.
     public var rushNeeds: [String: String] = [:]
     /// The usage limit each rush host's assistant stopped on, by session
@@ -302,6 +314,10 @@ public final class AppState: @unchecked Sendable {
     public var localProjectSlugs: [String: String] = [:] { didSet { cardInputsVersion &+= 1 } }
     /// Live state of every configured peer, by `PeerConfig.id`.
     public var peerStatuses: [String: PeerStatus] = [:] { didSet { cardInputsVersion &+= 1 } }
+    /// The last name each peer master reported, by machine id, kept across
+    /// launches (`KnownMachinesStore`), so a card on a peer that is not
+    /// connected still shows its name.
+    public var knownMachineNames: [String: String] = [:] { didSet { cardInputsVersion &+= 1 } }
     /// Local copies of the transcripts of cards other masters own, by
     /// session id; the cards read their chat from here.
     public var peerTranscriptPaths: [String: String] = [:] { didSet { cardInputsVersion &+= 1 } }
@@ -550,7 +566,8 @@ public final class AppState: @unchecked Sendable {
                     link.projectPath = local
                 }
                 let known = machines[ownerId]
-                owner = CardOwner(id: ownerId, name: known?.name ?? ownerId, online: known?.online ?? false)
+                owner = CardOwner(id: ownerId, name: known?.name ?? knownMachineNames[ownerId] ?? ownerId,
+                                  online: known?.online ?? false)
                 // The chat of a card another master runs reads its local copy.
                 if let sid = link.sessionLink?.sessionId, let mirrored = peerTranscriptPaths[sid] {
                     link.sessionLink?.sessionPath = mirrored
@@ -592,7 +609,10 @@ public final class AppState: @unchecked Sendable {
                     moving: handoverLine(cardId: link.id),
                     report: cardStarts[link.id],
                     peer: owner != nil ? peerCards[link.id]?.status : nil,
-                    machineState: link.remote.flatMap { remoteMachineStates[$0.machineName] })
+                    machineState: link.remote.flatMap { remoteMachineStates[$0.machineName] }),
+                lazeAgent: owner != nil
+                    ? peerCards[link.id]?.lazeAgent
+                    : link.sessionLink.flatMap { lazeAgents[$0.sessionId] }
             )
         }
         let cardsChanged = newCards != cards
@@ -607,13 +627,15 @@ public final class AppState: @unchecked Sendable {
         let liveIds = Set(cards.lazy.filter { self.isLive($0) }.map(\.id))
         let liveChanged = liveIds != builtLiveCardIds
         builtLiveCardIds = liveIds
-        let memoKey = [selectedProjectPath ?? ""] + excludedPaths
+        let memoKey = [selectedProjectPath ?? "", hidesAgentCards ? "hide-agent-cards" : ""] + excludedPaths
         guard cardsChanged || liveChanged || memoKey != projectFilterMemoKey else { return }
         if memoKey != projectFilterMemoKey {
             projectFilterMemo = [:]
             projectFilterMemoKey = memoKey
         }
+        let hidesAgentCards = hidesAgentCards
         let newFiltered = cards.filter { card in
+            if hidesAgentCards, card.link.isAgentCreated { return false }
             guard let path = card.link.projectPath ?? card.session?.projectPath else {
                 return cardMatchesProjectFilter(card)
             }
@@ -802,10 +824,17 @@ public enum Action: Sendable {
     case setSelfCompactContextThreshold(cardId: String, thresholdTokens: Int?)
     case relinkSession(cardId: String, sessionLink: SessionLink)
     case sessionModelsScanned([String: String])
+    /// What `LazeAgentDirectory` found: session id → Laze agent.
+    case lazeAgentsLoaded([String: RemoteLazeAgent])
+    /// Hides or shows the cards agents created.
+    case setHidesAgentCards(Bool)
     case setCardModel(cardId: String, model: String?)
     /// Give a card a role (or none) without a hand-off: its model and effort
     /// follow the role from the next launch or resume.
     case setCardRole(cardId: String, role: Role?)
+    /// What the launch dialog picked for the card it starts (role name,
+    /// assistant, model, effort), kept on the card so resumes reuse them.
+    case setCardLaunchChoices(cardId: String, role: String?, assistant: CodingAssistant, model: String?, effort: String?)
     /// Record a finished role stage and switch the card to the next role,
     /// ready for the fresh session `MasterEngine.handOffRole` starts.
     case applyRoleHandoff(cardId: String, next: Role, summary: String?)
@@ -914,6 +943,8 @@ public enum Action: Sendable {
     // Peer sync
     /// This machine's identity, loaded at startup.
     case localMachineLoaded(MachineIdentity)
+    /// The last names of peer masters, by machine id, loaded at startup.
+    case knownMachineNamesLoaded([String: String])
     /// A page of cards pulled from the peer with machine id `peer`.
     case peerLinksMerged(peer: String, links: [Link])
     case peerStatusChanged(PeerStatus)
@@ -1094,6 +1125,8 @@ public enum Effect: Sendable {
     case persistMachinePolicy(projects: [Project], sshMachines: [SshMachine]?)
     case upsertLink(Link)
     case removeLink(String) // id
+    /// Rewrites the last known names of peer masters (`KnownMachinesStore`).
+    case persistKnownMachineNames([String: String])
     /// Rewrites the tombstones kept in links.json.
     case persistTombstones([Link])
     case createTmuxSession(cardId: String, name: String, path: String, isExtra: Bool = false)
@@ -1106,6 +1139,9 @@ public enum Effect: Sendable {
     case cleanupBrowserCache(cardId: String)
     case refreshDiscovery
     case updateSessionIndex(sessionId: String, name: String)
+    /// Renames the Claude session of a live rush host to the card title
+    /// (see `RushSessionTitle`).
+    case renameRushSession(sessionName: String, title: String)
     case moveSessionFile(cardId: String, sessionId: String, oldPath: String, newProjectPath: String)
     /// `human` marks a prompt the human wrote himself, for a rush session
     /// that records it.
@@ -1425,6 +1461,7 @@ public enum Reducer {
 
         case .renameCard(let cardId, let name):
             guard var link = state.links[cardId] else { return [] }
+            let before = link
             link.name = name
             link.manualOverrides.name = true
             link.updatedAt = .now
@@ -1433,6 +1470,7 @@ public enum Reducer {
             if let sessionId = link.sessionLink?.sessionId {
                 effects.append(.updateSessionIndex(sessionId: sessionId, name: name))
             }
+            effects += RushSessionTitle.reduce(state: state, before: before, after: link, force: true)
             return effects
 
         case .setCardPinned(let cardId, let isPinned):
@@ -1545,6 +1583,16 @@ public enum Reducer {
             state.links[cardId] = link
             return [.upsertLink(link)]
 
+        case .lazeAgentsLoaded(let agents):
+            guard state.lazeAgents != agents else { return [] }
+            state.lazeAgents = agents
+            return []
+
+        case .setHidesAgentCards(let hides):
+            guard state.hidesAgentCards != hides else { return [] }
+            state.hidesAgentCards = hides
+            return []
+
         case .sessionModelsScanned(let models):
             // Polled every few seconds, so rebuild only on a real change rather
             // than walking every card each time the scan comes back identical.
@@ -1561,6 +1609,19 @@ public enum Reducer {
                 link.modelOverride = role.model
                 link.effortOverride = link.effectiveAssistant.supportsEffort ? role.effort : nil
             }
+            link.updatedAt = .now
+            state.links[cardId] = link
+            return [.upsertLink(link)]
+
+        case .setCardLaunchChoices(let cardId, let role, let assistant, let model, let effort):
+            guard var link = state.links[cardId] else { return [] }
+            let before = link
+            link.role = role
+            // A card with a session keeps its assistant: switching is a migration.
+            if link.sessionLink == nil, assistant != link.effectiveAssistant { link.assistant = assistant }
+            link.modelOverride = model
+            link.effortOverride = link.effectiveAssistant.supportsEffort ? effort : nil
+            guard link != before else { return [] }
             link.updatedAt = .now
             state.links[cardId] = link
             return [.upsertLink(link)]
@@ -2650,6 +2711,7 @@ public enum Reducer {
         case .launchCompleted(let cardId, let tmuxName, let sessionLink, let worktreeLink, let isRemote):
             guard var link = state.links[cardId] else { return [] }
             state.cardStarts[cardId] = nil
+            RushSessionTitle.recordStarted(state: state, sessionName: tmuxName, title: link.name)
             let existingExtras = link.tmuxLink?.extraSessions
             link.tmuxLink = TmuxLink(sessionName: tmuxName, extraSessions: existingExtras)
             if let sl = sessionLink { link.sessionLink = sl }
@@ -2688,6 +2750,7 @@ public enum Reducer {
         case .resumeCompleted(let cardId, let tmuxName, let isRemote):
             guard var link = state.links[cardId] else { return [] }
             state.cardStarts[cardId] = nil
+            RushSessionTitle.recordStarted(state: state, sessionName: tmuxName, title: link.name)
             let existingExtras = link.tmuxLink?.extraSessions
             link.tmuxLink = TmuxLink(sessionName: tmuxName, extraSessions: existingExtras)
             link.isRemote = isRemote
@@ -3090,7 +3153,15 @@ public enum Reducer {
             }
 
             let linksChanged = state.links != mergedLinks
+            var titleEffects: [Effect] = []
             if linksChanged {
+                // A rush host just attached to a card (a session adopted
+                // into it) takes the card title.
+                for (id, link) in mergedLinks.sorted(by: { $0.key < $1.key }) {
+                    guard let previous = state.links[id],
+                          previous.tmuxLink?.sessionName != link.tmuxLink?.sessionName else { continue }
+                    titleEffects += RushSessionTitle.reduce(state: state, before: previous, after: link)
+                }
                 state.links = mergedLinks
             }
             state.lastRefresh = Date()
@@ -3103,7 +3174,7 @@ public enum Reducer {
             }
 
 
-            return linksChanged ? [.persistLinks(Array(mergedLinks.values))] : []
+            return linksChanged ? [.persistLinks(Array(mergedLinks.values))] + titleEffects : []
 
         case .gitHubIssuesUpdated(let updatedLinks):
             let updatedIds = Set(updatedLinks.map(\.id))
@@ -3205,7 +3276,7 @@ public enum Reducer {
             let newKeys = Set(machines.map { MachinePolicy.key($0.name) })
             if newKeys.count > oldKeys.count {
                 // A machine joins: no project may use it unless it is ticked.
-                projects = MachinePolicy.materialized(projects, knownMachines: state.knownMachineNames)
+                projects = MachinePolicy.materialized(projects, knownMachines: state.policyMachineNames)
             }
             projects = MachinePolicy.applyingMachineListChange(projects, from: old.map(\.name), to: machines.map(\.name))
             state.configuredProjects = projects
@@ -3284,6 +3355,12 @@ public enum Reducer {
             state.localMachineAlwaysOn = identity.alwaysOn == true
             return []
 
+        case .knownMachineNamesLoaded(let names):
+            // A name a peer reported this run is newer than the stored one.
+            let merged = names.merging(state.knownMachineNames) { _, live in live }
+            if merged != state.knownMachineNames { state.knownMachineNames = merged }
+            return []
+
         case .peerLinksMerged(let peer, let links):
             return reducePeerLinksMerged(state: state, peer: peer, incoming: links)
 
@@ -3298,6 +3375,11 @@ public enum Reducer {
 
         case .peerStatusChanged(let status):
             if state.peerStatuses[status.peerId] != status { state.peerStatuses[status.peerId] = status }
+            if let machine = status.machine, !machine.name.isEmpty,
+               state.knownMachineNames[machine.id] != machine.name {
+                state.knownMachineNames[machine.id] = machine.name
+                return [.persistKnownMachineNames(state.knownMachineNames)]
+            }
             return []
 
         case .peerTranscriptsMirrored(let paths):
@@ -4033,9 +4115,12 @@ public final class BoardStore: @unchecked Sendable {
 
             // Scan tmux sessions
             let t2 = ContinuousClock.now
-            let tmuxSessions = (try? await tmuxAdapter?.listSessions()) ?? []
-            KanbanCodeLog.info("reconcile", "tmux: \(t2.duration(to: .now)) (\(tmuxSessions.count) sessions)")
-            if tmuxAdapter != nil {
+            // A failed listing is not an empty one: without a scan, what runs
+            // stays as it was known.
+            let scanned = try? await tmuxAdapter?.listSessions()
+            let tmuxSessions = scanned ?? []
+            KanbanCodeLog.info("reconcile", "tmux: \(t2.duration(to: .now)) (\(scanned.map { "\($0.count) sessions" } ?? "not scanned"))")
+            if scanned != nil {
                 dispatch(.rushQueuesScanned(Self.rushQueues(in: tmuxSessions)))
                 dispatch(.rushNeedsScanned(Self.rushNeeds(in: tmuxSessions)))
                 dispatch(.rushLimitsScanned(Self.rushLimits(in: tmuxSessions)))
@@ -4067,7 +4152,7 @@ public final class BoardStore: @unchecked Sendable {
             let snapshot = CardReconciler.DiscoverySnapshot(
                 sessions: sessions,
                 tmuxSessions: tmuxSessions,
-                didScanTmux: tmuxAdapter != nil,
+                didScanTmux: scanned != nil,
                 worktrees: worktreesByRepo,
                 pullRequests: pullRequests,
                 connectedRemoteMachines: connectedMachines,
@@ -4137,7 +4222,7 @@ public final class BoardStore: @unchecked Sendable {
                 links: mergedLinks,
                 sessions: sessions,
                 activityMap: activityMap,
-                tmuxSessions: Set(tmuxSessions.map(\.name)),
+                tmuxSessions: scanned.map { Set($0.map(\.name)) } ?? state.tmuxSessions,
                 configuredProjects: configuredProjects,
                 excludedPaths: excludedPaths,
                 discoveredProjectPaths: discoveredProjectPaths,

@@ -54,7 +54,7 @@ struct ProjectMachinesSection: View {
     /// This Mac, the machines that exist, and the entries the project lists
     /// for machines that are gone, so they can still be unticked.
     private func machineNames(for project: Project, state: AppState) -> [String] {
-        MachinePolicy.distinct(state.knownMachineNames + (project.allowedMachines ?? []))
+        MachinePolicy.distinct(state.policyMachineNames + (project.allowedMachines ?? []))
     }
 
     private func access(_ name: String) -> Binding<Bool> {

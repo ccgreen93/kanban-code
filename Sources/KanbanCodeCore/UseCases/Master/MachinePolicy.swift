@@ -190,7 +190,7 @@ public enum MachinePolicy {
 
 extension AppState {
     /// The machines a project could use now: this Mac and `machineChoices`.
-    public var knownMachineNames: [String] {
+    public var policyMachineNames: [String] {
         MachinePolicy.distinct([MachinePolicy.localMachine] + machineChoices.map(\.name))
     }
 
@@ -211,7 +211,7 @@ extension AppState {
     /// project still without a list gets one first (see `MachinePolicy`).
     func editMachinePolicy(_ edit: ([Project]) -> [Project]) -> [Effect] {
         let before = configuredProjects
-        let after = edit(MachinePolicy.materialized(before, knownMachines: knownMachineNames))
+        let after = edit(MachinePolicy.materialized(before, knownMachines: policyMachineNames))
         guard after != before else { return [] }
         configuredProjects = after
         return [.persistMachinePolicy(projects: after, sshMachines: nil)]

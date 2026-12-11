@@ -12,7 +12,38 @@ public struct SshMachine: Codable, Sendable, Equatable, Hashable, Identifiable {
     /// on the machine.
     public var repoRoot: String
 
+    /// Seconds ssh waits for the connection to open, or nil for the default
+    /// (`defaultConnectTimeoutSeconds`). A target behind a slow `ProxyCommand`
+    /// needs more than the default to connect cold.
+    public var connectTimeoutSeconds: Int?
+
     public static let defaultRepoRoot = "~/Projects"
+    public static let defaultConnectTimeoutSeconds = 10
+    public static let connectTimeoutRange = 5...120
+
+    /// `connectTimeoutSeconds` as ssh gets it: the default when unset, and
+    /// never outside `connectTimeoutRange`, so a hand-edited settings file
+    /// cannot ask for `ConnectTimeout=0`.
+    public var effectiveConnectTimeoutSeconds: Int {
+        Self.clampedConnectTimeoutSeconds(connectTimeoutSeconds)
+    }
+
+    public static func clampedConnectTimeoutSeconds(_ seconds: Int?) -> Int {
+        guard let seconds else { return defaultConnectTimeoutSeconds }
+        return min(max(seconds, connectTimeoutRange.lowerBound), connectTimeoutRange.upperBound)
+    }
+
+    /// A process timeout that was chosen for the default connect timeout,
+    /// made longer by what this machine waits for the connection on top of
+    /// it, so the process is never killed before ssh gives up. It never gets
+    /// shorter than `base`.
+    public func processTimeout(_ base: TimeInterval) -> TimeInterval {
+        Self.processTimeout(base, connectTimeoutSeconds: connectTimeoutSeconds)
+    }
+
+    public static func processTimeout(_ base: TimeInterval, connectTimeoutSeconds: Int?) -> TimeInterval {
+        base + TimeInterval(max(0, clampedConnectTimeoutSeconds(connectTimeoutSeconds) - defaultConnectTimeoutSeconds))
+    }
 
     /// Identity of the row in a list. Not the name: the name is edited in
     /// place, and an identity that follows it rebuilds the row (and drops the
@@ -22,18 +53,21 @@ public struct SshMachine: Codable, Sendable, Equatable, Hashable, Identifiable {
 
     public static func == (a: SshMachine, b: SshMachine) -> Bool {
         a.name == b.name && a.target == b.target && a.repoRoot == b.repoRoot
+            && a.connectTimeoutSeconds == b.connectTimeoutSeconds
     }
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(name)
         hasher.combine(target)
         hasher.combine(repoRoot)
+        hasher.combine(connectTimeoutSeconds)
     }
 
-    public init(name: String, target: String, repoRoot: String = SshMachine.defaultRepoRoot) {
+    public init(name: String, target: String, repoRoot: String = SshMachine.defaultRepoRoot, connectTimeoutSeconds: Int? = nil) {
         self.name = name
         self.target = target
         self.repoRoot = repoRoot
+        self.connectTimeoutSeconds = connectTimeoutSeconds
     }
 
     public init(from decoder: Decoder) throws {
@@ -41,10 +75,11 @@ public struct SshMachine: Codable, Sendable, Equatable, Hashable, Identifiable {
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
         target = (try? c.decodeIfPresent(String.self, forKey: .target)) ?? ""
         repoRoot = (try? c.decodeIfPresent(String.self, forKey: .repoRoot)) ?? Self.defaultRepoRoot
+        connectTimeoutSeconds = try? c.decodeIfPresent(Int.self, forKey: .connectTimeoutSeconds)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, target, repoRoot
+        case name, target, repoRoot, connectTimeoutSeconds
     }
 
     /// Folder template of the checkouts, in the syntax of `BoxdSettings`.
@@ -77,11 +112,14 @@ public struct RemoteHostProfile: Sendable, Equatable {
     public let folderTemplate: String
     /// The node that runs the kanban CLI on the machine.
     public let nodePath: String
+    /// The connect timeout of the machine, nil for the default.
+    public let connectTimeoutSeconds: Int?
 
-    public init(remoteHome: String, folderTemplate: String, nodePath: String) {
+    public init(remoteHome: String, folderTemplate: String, nodePath: String, connectTimeoutSeconds: Int? = nil) {
         self.remoteHome = remoteHome
         self.folderTemplate = folderTemplate
         self.nodePath = nodePath
+        self.connectTimeoutSeconds = connectTimeoutSeconds
     }
 }
 
@@ -123,12 +161,17 @@ public final class SshHostPort: BoxdPort, @unchecked Sendable {
 
     /// Options of every ssh call: never ask for a password, give up on a
     /// machine that does not answer, and notice a connection that died.
-    public static let options = [
-        "-o", "BatchMode=yes",
-        "-o", "ConnectTimeout=10",
-        "-o", "ServerAliveInterval=15",
-        "-o", "ServerAliveCountMax=4",
-    ]
+    public static let options = sshOptions(connectTimeoutSeconds: nil)
+
+    /// `options` with the connect timeout of a machine (nil for the default).
+    public static func sshOptions(connectTimeoutSeconds: Int?) -> [String] {
+        [
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=\(SshMachine.clampedConnectTimeoutSeconds(connectTimeoutSeconds))",
+            "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=4",
+        ]
+    }
 
     public func machine(named name: String) async -> SshMachine? {
         await machinesProvider().first { $0.name == name && $0.isComplete }
@@ -151,7 +194,8 @@ public final class SshHostPort: BoxdPort, @unchecked Sendable {
         return RemoteHostProfile(
             remoteHome: probe?.home ?? machine.assumedHome,
             folderTemplate: machine.folderTemplate,
-            nodePath: probe?.nodePath ?? "node")
+            nodePath: probe?.nodePath ?? "node",
+            connectTimeoutSeconds: machine.connectTimeoutSeconds)
     }
 
     /// Script of the reachability check: prints the home directory and the
@@ -175,7 +219,7 @@ public final class SshHostPort: BoxdPort, @unchecked Sendable {
 
     public func getMachine(name: String) async throws -> BoxdMachine {
         let machine = try await requireMachine(name)
-        let result = try await run(machine, command: Self.probeScript, timeout: 20)
+        let result = try await run(machine, command: Self.probeScript, timeout: machine.processTimeout(20))
         if let probe = Self.parseProbe(result.stdout) {
             record(probe, for: name)
         }
@@ -198,7 +242,8 @@ public final class SshHostPort: BoxdPort, @unchecked Sendable {
     public func exec(name: String, command: String, timeout: TimeInterval) async throws -> ShellCommand.Result {
         let machine = try await requireMachine(name)
         return try await ShellCommand.run(
-            sshPath, arguments: Self.options + [machine.target, "--", command], timeout: timeout)
+            sshPath, arguments: Self.sshOptions(connectTimeoutSeconds: machine.connectTimeoutSeconds) + [machine.target, "--", command],
+            timeout: machine.processTimeout(timeout))
     }
 
     /// Streams the bytes into `cat` on the machine, under a unique name that
@@ -210,9 +255,9 @@ public final class SshHostPort: BoxdPort, @unchecked Sendable {
         try data.write(to: URL(fileURLWithPath: local))
         defer { try? FileManager.default.removeItem(atPath: local) }
         let remote = Self.uploadCommand(remotePath: remotePath, suffix: String(UUID().uuidString.prefix(8)))
-        let ssh = ([sshPath] + Self.options + [machine.target, "--", remote]).map(Self.shellEscape).joined(separator: " ")
+        let ssh = ([sshPath] + Self.sshOptions(connectTimeoutSeconds: machine.connectTimeoutSeconds) + [machine.target, "--", remote]).map(Self.shellEscape).joined(separator: " ")
         KanbanCodeLog.info(Self.subsystem, "Uploading \(data.count) bytes to \(name):\(remotePath)")
-        let result = try await ShellCommand.run("/bin/sh", arguments: ["-c", "\(ssh) < \"$1\"", "sh", local], timeout: 600)
+        let result = try await ShellCommand.run("/bin/sh", arguments: ["-c", "\(ssh) < \"$1\"", "sh", local], timeout: machine.processTimeout(600))
         guard result.succeeded else { throw Self.failure("ssh \(machine.target) upload", result) }
         onEvent(.progress(sent: data.count, total: data.count))
     }
@@ -238,30 +283,58 @@ public final class SshHostPort: BoxdPort, @unchecked Sendable {
         let node = await profile(for: name)?.nodePath ?? "node"
         return try ProcessBridgeChannel(
             executable: sshPath,
-            arguments: Self.bridgeArguments(target: machine.target, nodePath: node, remoteHome: remoteHome),
+            arguments: Self.bridgeArguments(
+                target: machine.target, nodePath: node, remoteHome: remoteHome,
+                connectTimeoutSeconds: machine.connectTimeoutSeconds),
             environment: ShellCommand.loginEnvironment)
     }
 
-    static func bridgeArguments(target: String, nodePath: String, remoteHome: String) -> [String] {
+    static func bridgeArguments(target: String, nodePath: String, remoteHome: String, connectTimeoutSeconds: Int? = nil) -> [String] {
         let command = [nodePath, "\(remoteHome)/.kanban-code/cli/dist/kanban.js", "remote-agent"]
             .map(shellEscape).joined(separator: " ")
-        return options + ["-T", target, "--", command]
+        return sshOptions(connectTimeoutSeconds: connectTimeoutSeconds) + ["-T", target, "--", command]
     }
 
     // MARK: - Reachability
 
     /// Whether a target answers over ssh within a few seconds.
     public static func isReachable(target: String, sshPath: String = "/usr/bin/ssh", timeoutSeconds: Int = 5) async -> Bool {
-        let arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(timeoutSeconds)", target, "--", "true"]
-        let result = try? await ShellCommand.run(sshPath, arguments: arguments, timeout: TimeInterval(timeoutSeconds + 5))
+        let arguments = reachabilityArguments(target: target, connectTimeoutSeconds: timeoutSeconds)
+        let result = try? await ShellCommand.run(sshPath, arguments: arguments, timeout: reachabilityProcessTimeout(connectTimeoutSeconds: timeoutSeconds))
         return result?.succeeded == true
+    }
+
+    /// Whether a machine answers over ssh, within its own connect timeout
+    /// when it has one and within a few seconds otherwise.
+    public static func isReachable(machine: SshMachine, sshPath: String = "/usr/bin/ssh") async -> Bool {
+        await isReachable(
+            target: machine.target, sshPath: sshPath,
+            timeoutSeconds: reachabilityConnectTimeout(of: machine))
+    }
+
+    /// The default connect timeout of the check, shorter than that of a
+    /// launch, for a machine that does not set one.
+    static let defaultReachabilityTimeoutSeconds = 5
+
+    static func reachabilityConnectTimeout(of machine: SshMachine) -> Int {
+        machine.connectTimeoutSeconds == nil ? defaultReachabilityTimeoutSeconds : machine.effectiveConnectTimeoutSeconds
+    }
+
+    static func reachabilityArguments(target: String, connectTimeoutSeconds: Int) -> [String] {
+        ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(connectTimeoutSeconds)", target, "--", "true"]
+    }
+
+    /// The process outlives ssh by a few seconds, so ssh is the one to give up.
+    static func reachabilityProcessTimeout(connectTimeoutSeconds: Int) -> TimeInterval {
+        TimeInterval(connectTimeoutSeconds + 5)
     }
 
     // MARK: - Private
 
     private func run(_ machine: SshMachine, command: String, timeout: TimeInterval) async throws -> ShellCommand.Result {
         let result = try await ShellCommand.run(
-            sshPath, arguments: Self.options + [machine.target, "--", command], timeout: timeout)
+            sshPath, arguments: Self.sshOptions(connectTimeoutSeconds: machine.connectTimeoutSeconds) + [machine.target, "--", command],
+            timeout: timeout)
         guard result.succeeded else { throw Self.failure("ssh \(machine.target)", result) }
         return result
     }

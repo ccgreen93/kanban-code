@@ -222,6 +222,7 @@ struct MachinePolicyBoardTests {
 /// The actions reach settings.json through the store, and the board follows
 /// the file.
 @Suite("Machine policy persistence")
+@MainActor
 struct MachinePolicyPersistenceTests {
     private let cloud = SshMachine(name: "cloud-ws", target: "me@cloud")
     private let devbox = SshMachine(name: "devbox", target: "me@dev")

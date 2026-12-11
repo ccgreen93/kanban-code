@@ -44,7 +44,7 @@ struct NewTaskDialog: View {
     @AppStorage("dangerouslySkipPermissions") private var dangerouslySkipPermissions = true
     @AppStorage("lastSelectedProjectPath") private var lastSelectedProjectPath = ""
     /// Last model picked in this dialog: "" = assistant default, an alias, or
-    /// `customModelSentinel` with the id in `customModel`.
+    /// `LaunchChoices.customModel` with the id in `customModel`.
     @AppStorage("newTaskModel") private var modelChoice = ""
     @AppStorage("newTaskCustomModel") private var customModel = ""
     /// Last effort picked in this dialog: "" = assistant default.
@@ -55,7 +55,6 @@ struct NewTaskDialog: View {
     @State private var roleChoice = ""
 
     private static let customPathSentinel = "__custom__"
-    private static let customModelSentinel = "__custom__"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -279,20 +278,8 @@ struct NewTaskDialog: View {
 
     @ViewBuilder
     private var rolePicker: some View {
-        Picker("Role", selection: $roleChoice) {
-            Text("None").tag("")
-            ForEach(roleLibrary.roles) { role in
-                Text(role.skill.map { "\(role.name) (\($0))" } ?? role.name).tag(role.name)
-            }
-        }
-        .help(selectedRole?.description ?? "Preset instructions, model and effort from ~/.kanban-code/roles")
-        .onChange(of: roleChoice) { applyRoleDefaults() }
-        if let description = selectedRole?.description {
-            Text(description)
-                .font(.app(.caption))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        RolePicker(library: roleLibrary, choice: $roleChoice)
+            .onChange(of: roleChoice) { applyRoleDefaults() }
     }
 
     private var selectedRole: Role? { roleLibrary.role(named: roleChoice) }
@@ -304,17 +291,10 @@ struct NewTaskDialog: View {
         if let assistant = role.assistant, enabledAssistants.contains(assistant) {
             selectedAssistant = assistant
         }
-        if let model = role.model {
-            if selectedAssistant.modelAliases.contains(model) {
-                modelChoice = model
-            } else {
-                modelChoice = Self.customModelSentinel
-                customModel = model
-            }
-        } else {
-            modelChoice = ""
-        }
-        effortChoice = role.effort.flatMap { selectedAssistant.effortLevels.contains($0) ? $0 : nil } ?? ""
+        let model = LaunchChoices.modelChoice(for: role.model, assistant: selectedAssistant)
+        modelChoice = model.choice
+        if model.choice == LaunchChoices.customModel { customModel = model.custom }
+        effortChoice = role.effort.flatMap { LaunchChoices.resolvedEffort($0, assistant: selectedAssistant) } ?? ""
         if !commandEdited { command = commandPreview }
     }
 
@@ -322,43 +302,21 @@ struct NewTaskDialog: View {
 
     @ViewBuilder
     private var modelAndEffortSection: some View {
-        HStack(spacing: 12) {
-            Picker("Model", selection: $modelChoice) {
-                Text("Default").tag("")
-                ForEach(selectedAssistant.modelAliases, id: \.self) { alias in
-                    Text(alias.capitalized).tag(alias)
-                }
-                Divider()
-                Text("Custom...").tag(Self.customModelSentinel)
+        ModelEffortPickers(assistant: selectedAssistant, model: $modelChoice, customModel: $customModel, effort: $effortChoice)
+            .onChange(of: modelChoice) {
+                if !commandEdited { command = commandPreview }
             }
-            if selectedAssistant.supportsEffort {
-                Picker("Effort", selection: $effortChoice) {
-                    Text("Default").tag("")
-                    ForEach(selectedAssistant.effortLevels, id: \.self) { level in
-                        Text(level).tag(level)
-                    }
-                }
+            .onChange(of: customModel) {
+                if !commandEdited { command = commandPreview }
             }
-        }
-        .onChange(of: modelChoice) {
-            if !commandEdited { command = commandPreview }
-        }
-        .onChange(of: customModel) {
-            if !commandEdited { command = commandPreview }
-        }
-        .onChange(of: effortChoice) {
-            if !commandEdited { command = commandPreview }
-        }
-        if modelChoice == Self.customModelSentinel {
-            TextField("Model id, e.g. claude-opus-5-5", text: $customModel)
-                .textFieldStyle(.roundedBorder)
-                .font(.app(.caption))
-        }
+            .onChange(of: effortChoice) {
+                if !commandEdited { command = commandPreview }
+            }
     }
 
     /// Model aliases and effort levels belong to one assistant.
     private func dropChoicesForOtherAssistants() {
-        if !selectedAssistant.modelAliases.contains(modelChoice), modelChoice != Self.customModelSentinel {
+        if !selectedAssistant.modelAliases.contains(modelChoice), modelChoice != LaunchChoices.customModel {
             modelChoice = ""
         }
         if !selectedAssistant.effortLevels.contains(effortChoice) { effortChoice = "" }
@@ -366,15 +324,12 @@ struct NewTaskDialog: View {
 
     /// The model the launch passes as `--model`, nil for the assistant default.
     private var resolvedModel: String? {
-        let raw = modelChoice == Self.customModelSentinel ? customModel : modelChoice
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        LaunchChoices.resolvedModel(modelChoice, custom: customModel)
     }
 
     /// The effort the launch passes as `--effort`, nil for the assistant default.
     private var resolvedEffort: String? {
-        guard selectedAssistant.effortLevels.contains(effortChoice) else { return nil }
-        return effortChoice
+        LaunchChoices.resolvedEffort(effortChoice, assistant: selectedAssistant)
     }
 
     // MARK: - Remote row

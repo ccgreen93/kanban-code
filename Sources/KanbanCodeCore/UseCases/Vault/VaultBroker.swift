@@ -291,7 +291,7 @@ public struct VaultEditRequest: Codable, Sendable, Equatable {
         if let leasePolicy {
             lines.append(leasePolicy.everyUseAsks ? "Lease time: every use asks" : "Lease time: \(AttentionCopy.duration(leasePolicy.leaseSeconds))")
         }
-        if let aws { lines.append("AWS role: \(aws.roleArn ?? "none (session token)") from \(aws.sourceSecret)") }
+        if let aws { lines.append("AWS role: \(aws.roleArn ?? "none (session token)") from \(aws.sourceLabel)") }
         if let label { lines.append("Label: \(label.isEmpty ? "(derived from the name)" : label)") }
         return lines
     }
@@ -364,6 +364,11 @@ public actor VaultBroker {
     /// How long a fetched result stays for other callers waiting on the
     /// same request.
     public var claimedResultLifetime: TimeInterval = 30
+    /// How long an open request stays without any caller polling it. A
+    /// caller polls every second or two and waits out a master restart
+    /// for up to two minutes; past this its command is gone (a `timeout`,
+    /// a killed tool call) and the request closes, releasing nothing.
+    public var abandonAfter: TimeInterval = 180
     /// AWS credentials a card got are handed to it again while they are
     /// valid for longer than this.
     public var awsReuseMargin: TimeInterval = 15 * 60
@@ -408,6 +413,10 @@ public actor VaultBroker {
         var joinedTo: String?
         /// When a caller first fetched the result.
         var claimedAt: Date?
+        /// When its caller last asked for the result: callers poll until
+        /// the answer comes, so a request no caller polls any more was
+        /// left by a command that stopped waiting.
+        var lastSeen: Date
     }
 
     /// AWS credentials handed to a card, kept in memory until they expire.
@@ -443,6 +452,7 @@ public actor VaultBroker {
 
     static let lockedWhy = "it opens only with your Touch ID or Face ID"
     static let mintWhy = "its long-lived AWS key opens only with your Touch ID or Face ID"
+    static let ssoWhy = "its credentials come from the Mac's AWS SSO sign-in, once you approve"
 
     private var pending: [String: Pending] = [:]
     /// Recent value checks, for `compare(_:caller:now:)`'s limit.
@@ -480,12 +490,14 @@ public actor VaultBroker {
 
     public func configure(approvalTimeout: TimeInterval? = nil, pollInterval: TimeInterval? = nil,
                           projectsOf: (@Sendable (String?) -> [String])? = nil,
-                          unclaimedResultLifetime: TimeInterval? = nil, claimedResultLifetime: TimeInterval? = nil) {
+                          unclaimedResultLifetime: TimeInterval? = nil, claimedResultLifetime: TimeInterval? = nil,
+                          abandonAfter: TimeInterval? = nil) {
         if let approvalTimeout { self.approvalTimeout = approvalTimeout }
         if let pollInterval { self.pollInterval = pollInterval }
         if let projectsOf { self.projectsOf = projectsOf }
         if let unclaimedResultLifetime { self.unclaimedResultLifetime = unclaimedResultLifetime }
         if let claimedResultLifetime { self.claimedResultLifetime = claimedResultLifetime }
+        if let abandonAfter { self.abandonAfter = abandonAfter }
     }
 
     // MARK: - Resolution
@@ -585,12 +597,19 @@ public actor VaultBroker {
         return source
     }
 
+    /// Whether an AWS profile's credentials are minted on a device: from a
+    /// sealed long-lived key, or from the Mac's SSO sign-in.
+    private func mintsOnDevice(_ s: VaultSecret) async -> Bool {
+        guard let role = s.aws else { return false }
+        return role.isSso ? true : await sealedSource(of: s) != nil
+    }
+
     /// Whether handing out `s` first needs a device: its sealed value, or
     /// credentials only the device can mint.
     private func needsDevice(_ s: VaultSecret, now: Date) async -> String? {
-        if s.aws != nil {
-            guard await sealedSource(of: s) != nil, heldAws(s, now: now) == nil else { return nil }
-            return Self.mintWhy
+        if let role = s.aws {
+            guard await mintsOnDevice(s), heldAws(s, now: now) == nil else { return nil }
+            return role.isSso ? Self.ssoWhy : Self.mintWhy
         }
         return s.isSealed && heldValue(s, now: now) == nil ? Self.lockedWhy : nil
     }
@@ -602,8 +621,14 @@ public actor VaultBroker {
         case .release, .lease:
             for s in secrets {
                 if let role = s.aws {
+                    let sessionName = "kanban-\(caller.cardId ?? "outside")"
+                    if role.isSso {
+                        guard heldAws(s, now: now) == nil else { continue }
+                        out.awsSso = (out.awsSso ?? []) + [.init(profile: s.name, role: role, sessionName: sessionName)]
+                        continue
+                    }
                     guard let source = await sealedSource(of: s), let item = source.unsealItem, heldAws(s, now: now) == nil else { continue }
-                    out.aws.append(.init(profile: s.name, key: item, role: role, sessionName: "kanban-\(caller.cardId ?? "outside")"))
+                    out.aws.append(.init(profile: s.name, key: item, role: role, sessionName: sessionName))
                 } else if s.isSealed, heldValue(s, now: now) == nil, let item = s.unsealItem {
                     out.secrets.append(item)
                 }
@@ -889,9 +914,11 @@ public actor VaultBroker {
                     awsHeld[s.name] = IssuedAws(credentials: fresh, expiresAt: expires, issuedAt: now, role: role, secretUpdatedAt: s.updatedAt)
                 }
                 note = "minted on the device"
-            } else if await sealedSource(of: s) != nil {
+            } else if await mintsOnDevice(s) {
                 guard let kept = heldAws(s, now: now) else {
-                    return .denied("\(s.name): its credentials are minted on Rogerio's Mac or phone, and none are held; ask again")
+                    return .denied(role.isSso
+                        ? "\(s.name): its credentials are minted on Rogerio's Mac from its AWS SSO sign-in, and none came back; ask again and approve it on the Mac"
+                        : "\(s.name): its credentials are minted on Rogerio's Mac or phone, and none are held; ask again")
                 }
                 credentials = kept.credentials
                 note = "credentials a device minted \(Int(now.timeIntervalSince(kept.issuedAt) / 60)) min ago"
@@ -1141,13 +1168,22 @@ public actor VaultBroker {
     /// One more key for the owner-only secrets: a device that wants to
     /// answer approvals. The human compares its fingerprint and approves
     /// on a device that already holds a key.
-    public func enrol(_ recipient: VaultOwnerRecipient, caller: VaultCaller, now: Date = Date()) async -> VaultResponse {
+    /// `replacing` names, by fingerprint, the same device's earlier keys
+    /// that no longer open (a phone whose Face ID changed, which
+    /// voids its enclave key): they leave the owner keys in the same approval. Only
+    /// keys of the same kind can be replaced, never the recovery key.
+    public func enrol(_ recipient: VaultOwnerRecipient, replacing: [String] = [], caller: VaultCaller,
+                      now: Date = Date()) async -> VaultResponse {
         let current = ((try? await store.owner()) ?? nil)?.recipients ?? []
-        if current.contains(where: { $0.publicKey == recipient.publicKey }) {
+        let dropped = current.filter { $0.kind == recipient.kind && $0.publicKey != recipient.publicKey && replacing.contains($0.fingerprint) }
+        if current.contains(where: { $0.publicKey == recipient.publicKey }) && dropped.isEmpty {
             return VaultResponse(status: .granted, message: "\(recipient.name) already holds an owner key (\(recipient.fingerprint))")
         }
-        return await setOwnerKeys(current + [recipient], caller: caller, trusted: false,
-                                  reason: "Let \(recipient.name) unlock the owner-only secrets", now: now)
+        let kept = current.filter { r in !dropped.contains(r) && r.publicKey != recipient.publicKey }
+        let reason = dropped.isEmpty
+            ? "Let \(recipient.name) unlock the owner-only secrets"
+            : "Let \(recipient.name) unlock the owner-only secrets with a new key, in place of its old one (\(dropped.map(\.fingerprint).joined(separator: ", ")))"
+        return await setOwnerKeys(kept + [recipient], caller: caller, trusted: false, reason: reason, now: now)
     }
 
     /// The same change to several secrets, in one approval: the names given
@@ -1314,6 +1350,7 @@ public actor VaultBroker {
                                                    detail: [change, unsealed.map { "encrypted again by key \($0.device)" }]
                                                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "; "),
                                                    requestId: requestId))
+                await reissueChallenges(except: requestId, now: now)
                 return VaultResponse(status: .granted, message: "owner keys: \(recipients.map(\.name).joined(separator: ", ")); \(counts.sealed) secrets sealed", id: requestId)
             case .release, .lease:
                 return .denied("not an admin action")
@@ -1321,6 +1358,26 @@ public actor VaultBroker {
         } catch {
             return .denied("\(error)")
         }
+    }
+
+    /// The owner keys changed and the sealed values with them: every open
+    /// request gets its challenge again, sealed to the new keys, so a device
+    /// added since it was raised can answer it.
+    private func reissueChallenges(except settled: String?, now: Date) async {
+        guard let approvals else { return }
+        let open = pending.filter { $0.key != settled && $0.value.result == nil && $0.value.joinedTo == nil }
+        for (id, p) in open {
+            var secrets: [VaultSecret] = []
+            for name in p.request.vault?.secrets.map(\.name) ?? [] {
+                if let s = (try? await store.secret(name)) ?? nil { secrets.append(s) }
+            }
+            let fresh = await challenge(for: p.action, secrets: secrets, caller: p.caller, now: now)
+            let unseal = fresh.isEmpty ? nil : fresh
+            guard unseal != p.request.unseal else { continue }
+            pending[id]?.request.unseal = unseal
+            if let request = pending[id]?.request { await approvals.raise(request) }
+        }
+        await persist()
     }
 
     // MARK: - Asking the human
@@ -1352,11 +1409,12 @@ public actor VaultBroker {
             if let same = pending.first(where: {
                 $0.value.result == nil && ($0.key == open.key || $0.value.joinedTo == open.key) && Self.sameShape($0.value.action, action)
             }) {
+                pending[same.key]?.lastSeen = Date()
                 return VaultResponse(status: .pending, message: waiting, id: same.key, card: caller.cardId)
             }
             let joinedId = KSUID.generate(prefix: "vault")
             pending[joinedId] = Pending(action: action, caller: caller, result: nil, createdAt: now, everyUseAsks: everyUse,
-                                        request: open.value.request, joinedTo: open.key)
+                                        request: open.value.request, joinedTo: open.key, lastSeen: Date())
             await persist()
             return VaultResponse(status: .pending, message: waiting, id: joinedId, card: caller.cardId)
         }
@@ -1385,7 +1443,8 @@ public actor VaultBroker {
             vault: details,
             unseal: challenge.isEmpty ? nil : challenge
         )
-        pending[id] = Pending(action: action, caller: caller, result: nil, createdAt: now, everyUseAsks: everyUse, request: request)
+        pending[id] = Pending(action: action, caller: caller, result: nil, createdAt: now, everyUseAsks: everyUse, request: request,
+                              lastSeen: Date())
         await persist()
         for (s, why) in zip(secrets, whys) {
             await store.append(VaultAuditEntry(at: now, machine: machine, cardId: caller.cardId, sessionId: caller.sessionId,
@@ -1541,6 +1600,11 @@ public actor VaultBroker {
     private func waitForHuman(id: String) async {
         guard let approvals, let started = pending[id]?.createdAt else { return }
         while Date().timeIntervalSince(started) < approvalTimeout {
+            if isAbandoned(id) {
+                await approvals.close(id: id, resolution: "Deny", by: Self.abandonedBy)
+                await settle(id: id, approval: .deny, by: Self.abandonedBy)
+                return
+            }
             if var answer = await approvals.answer(of: id) {
                 let approval = VaultPolicy.approval(from: answer.resolution)
                 // A refusal whose device still shows the note field waits
@@ -1556,6 +1620,19 @@ public actor VaultBroker {
         }
         await approvals.close(id: id, resolution: "Deny", by: "timeout")
         await settle(id: id, approval: .deny, by: "timeout")
+    }
+
+    static let abandonedBy = "abandoned"
+
+    /// No caller of the request, or of one joined to it, polled it within
+    /// `abandonAfter`. A change of the owner keys has no caller polling it
+    /// (a device asked to enrol and waits for the Mac, which may be offline
+    /// for hours): it stays open until answered or `approvalTimeout`.
+    private func isAbandoned(_ id: String) -> Bool {
+        guard let p = pending[id], p.result == nil else { return false }
+        if case .owner = p.action { return false }
+        let lastSeen = pending.values.filter { $0.joinedTo == id && $0.result == nil }.map(\.lastSeen).reduce(p.lastSeen, max)
+        return Date().timeIntervalSince(lastSeen) > abandonAfter
     }
 
     private func settle(id: String, approval: VaultPolicy.Approval, by: String, note: String? = nil) async {
@@ -1598,8 +1675,12 @@ public actor VaultBroker {
         let joined = pending.filter { $0.value.joinedTo == id && $0.value.result == nil }.map(\.key).sorted()
         for member in [id] + joined {
             guard let m = pending[member], m.result == nil else { continue }
-            pending[member]?.result = await outcome(of: m, id: member, approval: approval, by: by, now: now, unsealed: unsealed,
-                                                    leaseSeconds: leaseSeconds, note: note)
+            // Into a local first: the outcome may read `pending` (an owner
+            // change seals the open requests again), so no access to it
+            // may be held across the await.
+            let result = await outcome(of: m, id: member, approval: approval, by: by, now: now, unsealed: unsealed,
+                                       leaseSeconds: leaseSeconds, note: note)
+            pending[member]?.result = result
             expireResult(member, after: unclaimedResultLifetime)
         }
         await persist()
@@ -1624,9 +1705,12 @@ public actor VaultBroker {
                          note: String? = nil) async -> VaultResponse {
         switch (approval, p.action) {
         case (.deny, _):
-            let timedOut = by == "timeout"
+            let abandoned = by == Self.abandonedBy
+            let timedOut = by == "timeout" || abandoned
             let note = timedOut ? nil : note
-            let message = timedOut
+            let message = abandoned
+                ? "Nothing waited for this request any more, so it was closed without releasing anything. Ask again if it is still needed."
+                : timedOut
                 ? "No answer in \(VaultPolicy.span(approvalTimeout)), so it was denied. Ask again with a reason: kv request NAME --reason \"...\""
                 : note.map { "Rogerio denied it: \($0)" } ?? "Rogerio denied it."
             var command: String?
@@ -1784,8 +1868,9 @@ public actor VaultBroker {
                     $0.value.joinedTo == nil && Self.joinKey($0.value.action, caller: $0.value.caller) == key
                 })?.key
             }
+            // Its caller had the restart to wait out: it counts from now.
             pending[s.id] = Pending(action: s.action, caller: s.caller, result: nil, createdAt: s.createdAt,
-                                    everyUseAsks: s.everyUseAsks, request: s.request, joinedTo: joinedTo)
+                                    everyUseAsks: s.everyUseAsks, request: s.request, joinedTo: joinedTo, lastSeen: Date())
             restored += 1
             guard joinedTo == nil else { continue }
             await approvals.raise(s.request)
@@ -1820,6 +1905,7 @@ public actor VaultBroker {
             return VaultResponse(status: .denied, message: "no pending vault request \(id) (it expired or was already answered)", id: id)
         }
         guard let result = p.result else {
+            pending[id]?.lastSeen = Date()
             return VaultResponse(status: .pending, message: "still waiting for Rogerio's approval", id: id, card: p.caller.cardId)
         }
         claim(id, now: Date())

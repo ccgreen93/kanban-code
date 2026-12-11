@@ -52,7 +52,9 @@ extension ContentView {
                 assistant: card.link.effectiveAssistant,
                 apiServiceId: card.link.apiServiceId,
                 modelOverride: card.link.modelOverride,
-                effortOverride: card.link.effortOverride
+                effortOverride: card.link.effortOverride,
+                role: card.link.role,
+                roleHistory: card.link.roleHistory ?? []
             )
         }
     }
@@ -245,6 +247,7 @@ extension ContentView {
                 shouldFocusTerminal = true
             } catch {
                 KanbanCodeLog.error("fork", "Fork failed: \(error)")
+                store.dispatch(.setError("Fork failed: \(error.localizedDescription)"))
             }
         }
     }

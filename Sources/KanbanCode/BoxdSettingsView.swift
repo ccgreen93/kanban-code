@@ -112,6 +112,26 @@ struct BoxdSettingsView: View {
                         }
                         .buttonStyle(.borderless)
                     }
+                    HStack(spacing: 8) {
+                        Text("Connect timeout")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("Connect timeout", value: $machine.connectTimeoutSeconds, format: .number, prompt: Text("\(SshMachine.defaultConnectTimeoutSeconds)"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 60)
+                        Text("seconds")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let problem = connectTimeoutProblem(machine) {
+                            Text(problem)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .padding(.leading, 16)
+                    .help("How long ssh waits for the connection to open. Raise it for a target behind a slow ProxyCommand, such as an IAP tunnel.")
                     if let master = master(of: machine) {
                         Text("Runs Kanban Code (paired in Remote Control > Peers): cards started here are owned by its server and keep going while this Mac is off. \(master.masterOnline ? "Online." : "Offline.")")
                             .font(.caption)
@@ -136,6 +156,10 @@ struct BoxdSettingsView: View {
             }
 
             Text("Each machine needs tmux, git, node and the coding assistant, and rush to run cards on rush. Repositories are cloned into the folder on the right. Cards share the machine, the app never stops it.")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+
+            Text("The connect timeout (\(SshMachine.connectTimeoutRange.lowerBound) to \(SshMachine.connectTimeoutRange.upperBound) seconds, \(SshMachine.defaultConnectTimeoutSeconds) when empty) replaces any ConnectTimeout in ~/.ssh/config. A target behind a slow ProxyCommand, such as an IAP tunnel that takes 20 seconds to start, needs a longer one to connect cold.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
         }
@@ -362,7 +386,8 @@ struct BoxdSettingsView: View {
                     name: $0.name.trimmingCharacters(in: .whitespacesAndNewlines),
                     target: $0.target.trimmingCharacters(in: .whitespacesAndNewlines),
                     repoRoot: $0.repoRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? SshMachine.defaultRepoRoot : $0.repoRoot.trimmingCharacters(in: .whitespacesAndNewlines))
+                        ? SshMachine.defaultRepoRoot : $0.repoRoot.trimmingCharacters(in: .whitespacesAndNewlines),
+                    connectTimeoutSeconds: $0.connectTimeoutSeconds.map { SshMachine.clampedConnectTimeoutSeconds($0) })
             }
         )
     }
@@ -375,12 +400,21 @@ struct BoxdSettingsView: View {
         }
         await withTaskGroup(of: (String, Bool).self) { group in
             for machine in sshMachines where machine.isComplete {
-                group.addTask { (machine.name, await SshHostPort.isReachable(target: machine.target)) }
+                group.addTask { (machine.name, await SshHostPort.isReachable(machine: machine)) }
             }
             for await (name, reachable) in group {
                 sshReachability[name] = reachable
             }
         }
+    }
+
+    /// What is wrong with the connect timeout of a machine, if anything. The
+    /// settings keep the nearest allowed value.
+    private func connectTimeoutProblem(_ machine: SshMachine) -> String? {
+        guard let seconds = machine.connectTimeoutSeconds,
+              !SshMachine.connectTimeoutRange.contains(seconds) else { return nil }
+        let range = SshMachine.connectTimeoutRange
+        return "Use \(range.lowerBound) to \(range.upperBound) seconds, saved as \(SshMachine.clampedConnectTimeoutSeconds(seconds))."
     }
 
     /// The machine's entry when it runs a paired master.

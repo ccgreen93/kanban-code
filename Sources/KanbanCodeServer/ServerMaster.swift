@@ -22,10 +22,13 @@ final class ServerMaster {
     let reconciles: Bool
     let effectHandler: EffectHandler
     var attentionCenter: AttentionCenter?
+    /// The paired devices, for the iPhones that take attention pushes.
+    let phoneDevices: RemoteDeviceStore
 
-    init(home: String, reconciles: Bool) {
+    init(home: String, reconciles: Bool, devices: RemoteDeviceStore) {
         self.home = home
         self.reconciles = reconciles
+        self.phoneDevices = devices
 
         let settingsStore = SettingsStore(basePath: home)
         let settings = Self.readSettings(home: home).settings
@@ -147,7 +150,7 @@ final class ServerMaster {
         let store = self.store
         let center = AttentionCenter(
             settings: notifications.attentionPolicy,
-            phone: notifications.phoneSender,
+            phone: notifications.phoneSender(devices: phoneDevices),
             cardName: { id in await MainActor.run { id.flatMap { store.state.links[$0]?.displayTitle } } },
             localMachineId: { [identity] in identity.id },
             stateFile: (home as NSString).appendingPathComponent("attention-deliveries.json"))
@@ -170,6 +173,7 @@ final class ServerMaster {
     func start() async {
         installHooks()
         store.dispatch(.localMachineLoaded(identity))
+        store.dispatch(.knownMachineNamesLoaded(KnownMachinesStore(basePath: home).read()))
         await store.loadSettingsAndCache()
 
         let peerSync = self.peerSync
@@ -189,6 +193,7 @@ final class ServerMaster {
         Task { await engine.runAttentionMonitor() }
         Task { await engine.runAttentionPeerSync() }
         Task { await self.settingsLoop() }
+        Task { await self.keepHooksInPlace() }
         orchestrator.start()
         let orchestrator = self.orchestrator
         let store = self.store
@@ -216,6 +221,7 @@ final class ServerMaster {
         ClaudeAccountsSetup.refresh(installingHooks: true)
         for assistant in CodingAssistant.allCases where assistant.supportsHooks && assistant != .claude {
             guard (try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/" + assistant.configDirName)) != nil else { continue }
+            guard HookRestorer.recordedOptIn(for: assistant) != false else { continue }
             if !HookManager.isInstalled(for: assistant) {
                 do {
                     try HookManager.install(for: assistant)
@@ -226,8 +232,10 @@ final class ServerMaster {
             }
         }
         _ = HookManager.refreshHookScript()
+        if LangWatchAttributeProvider.install() { say("installed the LangWatch attribute provider") }
         ClaudeAccountsSetup.serialized {
-        if FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude") {
+        if FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude"),
+           HookRestorer.recordedOptIn(for: .claude) != false {
             _ = try? VaultHook.install(settingsPath: HookManager.defaultSettingsPath(for: .claude))
             _ = try? PermissionHook.install(settingsPath: HookManager.defaultSettingsPath(for: .claude))
         }
@@ -246,6 +254,21 @@ final class ServerMaster {
         }
     }
 
+    /// Something else can rewrite the assistant settings without the
+    /// Kanban hooks (a test, a tool, the sync of a broken copy): what is
+    /// missing goes back every few minutes.
+    private func keepHooksInPlace() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(120))
+            for assistant in CodingAssistant.allCases where assistant.supportsHooks {
+                let restored = HookRestorer.restoreMissingInEveryFolder(for: assistant)
+                if !restored.isEmpty {
+                    say("restored \(assistant.displayName) hooks missing from its settings: \(restored.joined(separator: ", "))")
+                }
+            }
+        }
+    }
+
     /// Picks up settings edits (projects, peers, notifications) without a restart.
     private func settingsLoop() async {
         var last = Self.readSettings(home: home)
@@ -254,7 +277,7 @@ final class ServerMaster {
             let current = Self.readSettings(home: home)
             guard current.raw != last.raw, let settings = current.settings else { continue }
             if settings.peers != last.settings?.peers { await peerSync.setPeers(settings.peers) }
-            await attentionCenter?.configure(settings: settings.notifications.attentionPolicy, phone: settings.notifications.phoneSender)
+            await attentionCenter?.configure(settings: settings.notifications.attentionPolicy, phone: settings.notifications.phoneSender(devices: phoneDevices))
             last = current
             await store.loadSettingsAndCache()
         }

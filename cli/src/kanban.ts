@@ -114,6 +114,7 @@ import {
   currentCardOrThrow,
   descendantIds,
   kanbanCodeIsRunning,
+  buildNewCardFields,
   makeSubagentRequest,
   missingForkSessionError,
   appliesModelSwitchDirectly,
@@ -129,6 +130,8 @@ import {
 } from "./subagents.js";
 import type { CodingAssistant } from "./types.js";
 import { cardSelfCompactRules, parseContextThreshold, tokenLabel } from "./self-compact.js";
+import { launchThroughMaster, localMaster } from "./agents/master-launch.js";
+import { checkRushDelivery } from "./agents/rush-host.js";
 
 const program = new Command();
 
@@ -567,9 +570,14 @@ program
     }
 
     const send = opts.keys ? sendTmuxKeys : pasteTmuxPrompt;
-    const result = mode === "interrupt"
-      ? interruptTmuxPrompt(card.tmuxLink.sessionName, message, send)
-      : send(card.tmuxLink.sessionName, message);
+    const sentAt = Date.now();
+    const result = checkRushDelivery(
+      card.tmuxLink.sessionName,
+      mode === "interrupt"
+        ? interruptTmuxPrompt(card.tmuxLink.sessionName, message, send)
+        : send(card.tmuxLink.sessionName, message),
+      sentAt
+    );
 
     // No announce here: the prompt is mirrored to Slack only once the agent's
     // UserPromptSubmit hook confirms it was actually received (the daemon does
@@ -587,6 +595,7 @@ program
         },
         { json: true }
       );
+      if (!result.ok) process.exitCode = 1;
     } else {
       if (result.ok) {
         console.log(`Sent to ${card.tmuxLink.sessionName}`);
@@ -608,18 +617,51 @@ program
   .option("--no-skip-permissions", "Do NOT pass --dangerously-skip-permissions")
   .option("--no-resume", "Always start a fresh session, never resume a prior one under this slug (for ephemeral agents)")
   .option("--host <host>", "Where the session runs: tmux, or rush (a rush host that moves between signed-in Claude accounts)", "tmux")
+  .option("--prompt <text>", "The session's first message")
+  .option("--prompt-file <path>", "Read the session's first message from a file (- for stdin)")
   .option("-j, --json", "Output as JSON")
-  .action((slug: string, opts) => {
+  .action(async (slug: string, opts) => {
     try {
       const cwd = resolve(opts.cwd);
       if (!existsSync(cwd)) throw new Error(`cwd does not exist: ${cwd}`);
       if (!isAgentHost(opts.host)) throw new Error(`--host must be tmux or rush, not ${JSON.stringify(opts.host)}`);
+      if (opts.prompt !== undefined && opts.promptFile !== undefined) throw new Error("--prompt and --prompt-file are exclusive");
+      const prompt: string | undefined =
+        opts.promptFile !== undefined
+          ? readFileSync(opts.promptFile === "-" ? 0 : opts.promptFile, "utf-8")
+          : opts.prompt;
+
+      // A master on this machine owns links.json: it makes the card and
+      // starts the session, or the card would be overwritten.
+      const master = localMaster();
+      if (master && "problem" in master) throw new Error(master.problem);
+      if (master) {
+        const result = await launchThroughMaster(master.client, {
+          slug,
+          cwd,
+          model: opts.model,
+          prompt,
+          forceFresh: opts.resume === false,
+        });
+        if (opts.json) {
+          output(result, opts);
+        } else {
+          const verb = { "noop-running": "already running", launched: "launched", resumed: "resumed" }[result.action];
+          output(
+            `Agent "${slug}" ${verb} by the master here (card ${result.cardId}, ${result.card.runtime} ${result.tmuxName || "starting"}, session ${result.sessionId ?? "starting"})`,
+            opts
+          );
+        }
+        return;
+      }
+
       const identity = agentIdentity(slug, "claude", opts.host);
       const result = ensureAgentSession(identity, {
         cwd,
         model: opts.model,
         skipPermissions: opts.skipPermissions,
         forceFresh: opts.resume === false,
+        prompt,
       });
       if (opts.json) {
         output(result, opts);
@@ -1648,9 +1690,12 @@ subagentCmd
       const session = target.tmuxLink?.sessionName;
       if (!session) throw new Error(`Subagent ${target.id} has no tmux session.`);
       const send = opts.keys ? sendTmuxKeys : pasteTmuxPrompt;
-      const result = mode === "interrupt"
-        ? interruptTmuxPrompt(session, body, send)
-        : send(session, body);
+      const sentAt = Date.now();
+      const result = checkRushDelivery(
+        session,
+        mode === "interrupt" ? interruptTmuxPrompt(session, body, send) : send(session, body),
+        sentAt
+      );
       if (!result.ok) throw new Error(result.error ?? "tmux paste failed");
       if (opts.json) output({ cardId: target.id, mode, sent: true }, { json: true });
       else console.log(`Sent to ${target.id}`);
@@ -1879,6 +1924,63 @@ parentCmd
         makeSubagentRequest("archive", parent.id, { cardId: child.id })
       );
       if (!response.ok) throw new Error(response.error ?? "Kanban Code could not archive this subagent.");
+    } catch (error) {
+      console.error(String(error instanceof Error ? error.message : error));
+      process.exitCode = 1;
+    }
+  });
+
+program
+  .command("new")
+  .alias("create")
+  .description("Start a new, independent card (session) for a separate piece of work")
+  .argument("[prompt...]", "Task text, or pass - and pipe/heredoc stdin")
+  .option("--name <name>", "Card title; defaults to the first line of the task")
+  .option("--project <path>", "Folder the card works in; defaults to this card's project")
+  .option("--role <role>", "Start the card in a role from ~/.kanban-code/roles (its instructions, model and effort)")
+  .option("--assistant <assistant>", "claude, codex, or gemini; defaults to the role's, else claude")
+  .option("--model <model>", "Assistant model alias or full model name")
+  .option("--worktree", "Give the card its own worktree instead of the project checkout, named after the card")
+  .option("--worktree-name <name>", "Like --worktree, with a name of your choosing")
+  .option("--backlog", "Create the card in the backlog without starting a session")
+  .option("-j, --json", "Output as JSON")
+  .addHelpText(
+    "after",
+    `
+
+Unlike \`kanban subagent spawn\`, the new card is not a child of this one: it has
+no owner, is not limited by the subagent depth, and appears on the board as its
+own task. Use it to hand a separate piece of work to a fresh session. Commands
+must run from a card's primary tmux session.
+
+  kanban new --name fix-login --role build - <<'EOF'
+  The login form rejects valid emails with a plus sign. Fix it and add a test.
+  EOF
+
+  kanban new --project ~/dev/cg/homelab --worktree "bump the pulumi provider"
+
+Pass --backlog to park the task for later instead of starting it (a backlog
+card cannot take --worktree). The new card is told which card started it.
+
+A card that was itself started by another card cannot start more unless its
+role controls the board, and no card may have more than 8 active cards it
+started. Without --project the card works in this card's project folder.
+`
+  )
+  .action(async (promptArgs: string[], opts) => {
+    try {
+      const links = readLinks();
+      const caller = currentCardOrThrow(links);
+      const prompt = await readSubagentPromptFromArgsOrStdin(promptArgs);
+      const response = await submitSubagentRequest(
+        makeSubagentRequest("createCard", caller.id, buildNewCardFields(prompt, opts, resolve))
+      );
+      if (!response.ok) throw new Error(response.error ?? "Kanban Code rejected the new card.");
+      if (opts.json) {
+        output(response, { json: true });
+      } else {
+        console.log(`${opts.backlog ? "Created backlog card" : "Started card"} ${response.cardId}`);
+      }
     } catch (error) {
       console.error(String(error instanceof Error ? error.message : error));
       process.exitCode = 1;

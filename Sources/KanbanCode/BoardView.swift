@@ -110,8 +110,10 @@ struct BoardView: View {
         // pinned count, and a rail taller than the window vertically
         // centers the whole horizontal board: every column header and
         // the first cards of every column end up above the screen.
+        let attention = store.state.attentionBanner
         ScrollView {
             railContent(
+                attention: attention,
                 agentCards: agentCards,
                 channels: channels,
                 pinnedCards: pinnedCards,
@@ -168,12 +170,17 @@ struct BoardView: View {
     }
 
     private func railContent(
+        attention: AttentionBannerSummary?,
         agentCards: [KanbanCodeCard],
         channels: [Channel],
         pinnedCards: [KanbanCodeCard],
         descendantCounts: [String: Int]
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+                if let attention {
+                    AttentionSidebarBanner(summary: attention)
+                        .padding(.top, 2)
+                }
                 railHeader(
                     "Agents", icon: "person.2.wave.2", count: agentCards.count,
                     isCollapsed: $agentsCollapsed,
