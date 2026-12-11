@@ -196,12 +196,12 @@ struct ContentView: View {
     @State var shouldFocusTerminal = false
     @State var keyMonitor: Any?
 
-    /// The board shown outside expanded mode.
     /// The Triage pane opens a card on History rather than its terminal.
     private var triageHistoryFirst: Bool {
         triageHistory && !triageWantsTerminal && !isExpandedDetail && lastBoard == .triage
     }
 
+    /// The board shown outside expanded mode.
     private var lastBoard: BoardViewMode {
         BoardViewMode.lastBoard(from: lastBoardRaw)
     }
