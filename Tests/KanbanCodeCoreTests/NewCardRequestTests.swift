@@ -61,18 +61,12 @@ struct NewCardPolicyTests {
         #expect(NewCardPolicy.refusal(requester: child, requesterControls: true, links: [child]) == nil)
     }
 
-    @Test("the limit counts only active cards the requester started")
-    func limitCountsActive() {
+    @Test("there is no cap on how many active cards a requester started")
+    func noCap() {
         let root = card("root")
-        var links = [root]
-        for index in 0..<NewCardPolicy.maximumActivePerRequester - 1 {
-            links.append(card("c\(index)", startedBy: "root"))
-        }
-        links.append(card("done", startedBy: "root", archived: true))
-        links.append(card("other", startedBy: "someone-else"))
+        let links = [root] + (0..<20).map { card("c\($0)", startedBy: "root") }
         #expect(NewCardPolicy.refusal(requester: root, requesterControls: false, links: links) == nil)
-        links.append(card("last", startedBy: "root"))
-        #expect(NewCardPolicy.refusal(requester: root, requesterControls: true, links: links) != nil)
+        #expect(NewCardPolicy.refusal(requester: root, requesterControls: true, links: links) == nil)
     }
 
     @Test("a card without startedByCardId in old links.json still decodes")
