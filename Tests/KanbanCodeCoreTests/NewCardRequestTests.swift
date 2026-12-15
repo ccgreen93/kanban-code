@@ -41,10 +41,9 @@ struct NewCardRequestTests {
 @Suite("New card policy")
 struct NewCardPolicyTests {
 
-    private func card(_ id: String, startedBy: String? = nil, archived: Bool = false) -> Link {
+    private func card(_ id: String, startedBy: String? = nil) -> Link {
         var link = Link(id: id, name: id)
         link.startedByCardId = startedBy
-        link.manuallyArchived = archived
         return link
     }
 
