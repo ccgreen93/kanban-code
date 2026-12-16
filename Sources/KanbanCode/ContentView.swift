@@ -1516,7 +1516,8 @@ struct ContentView: View {
             lastRunRemote: link?.sessionLink != nil ? link?.isRemote : nil,
             availableMachines: boxdMachineNames,
             boxdAvailable: boxdAvailable,
-            machines: store.state.machineChoices
+            machines: store.state.machineChoices,
+            projects: store.state.configuredProjects
         )
     }
 

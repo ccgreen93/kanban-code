@@ -26,6 +26,28 @@ struct RemoteLaunchOptions {
     /// The ssh machines and peer masters, one entry per machine
     /// (`AppState.machineChoices`).
     var machines: [MachineChoice] = []
+    /// The configured projects: each one lists the machines it may run on.
+    var projects: [Project] = []
+
+    /// The configured project a path belongs to.
+    func project(at path: String?) -> Project? {
+        path.flatMap { MachinePolicy.project(for: $0, in: projects) }
+    }
+
+    /// The machine the project opens launches with ("mac" for this Mac), when
+    /// it names one and still allows it.
+    func projectDefault(projectPath: String?) -> String? {
+        MachinePolicy.effectiveDefault(for: project(at: projectPath))
+    }
+
+    /// The machine the card sits on (or the master that owns it) when its
+    /// project no longer allows it. The card is not moved by itself: the
+    /// dialog says so and the user picks an allowed machine.
+    func disallowedCardMachine(projectPath: String?) -> String? {
+        let policyProject = project(at: projectPath)
+        return [cardMachine, ownerMachine].compactMap { $0 }
+            .first { !MachinePolicy.isAllowed(machine: $0, for: policyProject) }
+    }
 
     /// Machines that run a master of their own.
     var masterMachines: [MachineChoice] { machines.filter { $0.master != nil } }
@@ -71,11 +93,14 @@ struct RemoteLaunchOptions {
     /// State of the "run remotely" box when a dialog opens. The last run of
     /// the card wins, then the machine of the card, then the project.
     static func initialRunRemotely(
-        lastRunRemote: Bool?, cardMachine: String?, ownerMachine: String? = nil, mode: RemoteMode, projectPath: String
+        lastRunRemote: Bool?, cardMachine: String?, ownerMachine: String? = nil, mode: RemoteMode, projectPath: String,
+        projectDefault: String? = nil
     ) -> Bool {
         if ownerMachine != nil { return true }
         if let lastRunRemote { return lastRunRemote }
         if cardMachine != nil { return true }
+        // The default machine of the project decides before the remembered toggle.
+        if let projectDefault { return MachinePolicy.key(projectDefault) != MachinePolicy.localMachine }
         return defaultRunRemotely(mode: mode, projectPath: projectPath)
     }
 
@@ -93,18 +118,32 @@ struct RemoteLaunchOptions {
     }
 
     /// The machine a dialog opens with: the machine of the card, then the
-    /// last pick for the project when it is still offered, then the first
-    /// ssh machine in the ssh mode (or without the boxd CLI), else a new
-    /// boxd machine.
+    /// default machine of the project, then the last pick for the project,
+    /// each while the project allows it and it is offered, then the first
+    /// allowed ssh machine in the ssh mode (or without the boxd CLI), else a
+    /// new boxd machine. A last pick the project no longer allows is dropped.
     func initialMachineChoice(projectPath: String) -> BoxdMachineChoice {
         if let ownerMachine { return .existing(ownerMachine) }
         if let cardMachine { return .existing(cardMachine) }
         let remembered = Self.defaultMachineChoice(projectPath: projectPath)
-        let offered = RunTargetOption.options(for: self).map(\.target)
-        if offered.contains(.machine(remembered)) { return remembered }
-        if mode == .ssh, let first = allMachines.first { return .existing(first.name) }
-        if !boxdAvailable, let first = sshMachines.first?.name ?? masterMachines.first?.name { return .existing(first) }
-        return .newMachine
+        let policyProject = project(at: projectPath)
+        let offered = RunTargetOption.options(for: self, projectPath: projectPath).map(\.target)
+        let offeredMachines = offered.compactMap { target -> String? in
+            if case .machine(let choice) = target { return choice.machineName }
+            return nil
+        }
+        if let name = MachinePolicy.initialMachine(for: policyProject, remembered: remembered.machineName, offered: offeredMachines) {
+            return .existing(name)
+        }
+        if remembered == .newMachine, offered.contains(.machine(.newMachine)) { return .newMachine }
+        if mode == .ssh, let first = offeredMachines.first { return .existing(first) }
+        if !boxdAvailable,
+           let first = (sshMachines.map(\.name) + masterMachines.map(\.name))
+               .first(where: { MachinePolicy.isAllowed(machine: $0, for: policyProject) }) {
+            return .existing(first)
+        }
+        if offered.contains(.machine(.newMachine)) { return .newMachine }
+        return offeredMachines.first.map { .existing($0) } ?? .newMachine
     }
 
     /// Where a launch from the remote API runs. `machine` is "mac", the
@@ -116,6 +155,12 @@ struct RemoteLaunchOptions {
         if let machine, !machine.isEmpty {
             if machine.lowercased() == "mac" || !canRun { return (false, nil) }
             return (true, options.mode.runsOnMachines ? .existing(machine) : nil)
+        }
+        // No machine asked for: the default machine of the project, "mac"
+        // meaning this Mac.
+        if let preferred = options.projectDefault(projectPath: projectPath) {
+            if MachinePolicy.key(preferred) == MachinePolicy.localMachine || !canRun { return (false, nil) }
+            return (true, options.mode.runsOnMachines ? .existing(preferred) : nil)
         }
         let remote = canRun && defaultRunRemotely(mode: options.mode, projectPath: projectPath)
         guard remote else { return (false, nil) }
@@ -151,7 +196,23 @@ struct RunTargetOption: Identifiable, Equatable {
     /// mode offers the machine of the card, a new machine and the other
     /// machines of the org. A card on a machine the mode does not list
     /// still gets its machine offered, last.
-    static func options(for remote: RemoteLaunchOptions, reachability: [String: Bool] = [:]) -> [RunTargetOption] {
+    /// Only the targets the project of `projectPath` allows are listed.
+    static func options(
+        for remote: RemoteLaunchOptions, reachability: [String: Bool] = [:], projectPath: String? = nil
+    ) -> [RunTargetOption] {
+        let project = remote.project(at: projectPath)
+        return allOptions(for: remote, reachability: reachability).filter { option in
+            switch option.target {
+            case .mac:
+                MachinePolicy.isAllowed(machine: MachinePolicy.localMachine, for: project)
+            case .machine(let choice):
+                // A machine that does not exist yet is for projects without a list.
+                MachinePolicy.isAllowed(machine: choice.machineName, for: project)
+            }
+        }
+    }
+
+    private static func allOptions(for remote: RemoteLaunchOptions, reachability: [String: Bool]) -> [RunTargetOption] {
         var options = [RunTargetOption(target: .mac, label: "This Mac")]
         let sshNames = Set(remote.sshMachines.map(\.name))
         switch remote.mode {

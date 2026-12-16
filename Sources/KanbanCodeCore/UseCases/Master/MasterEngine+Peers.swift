@@ -339,6 +339,15 @@ extension MasterEngine {
             return
         }
         guard store.state.isOwnedLocally(link) else { throw MasterPeerError.notOwner(cardId) }
+        // Coming back here from a machine is a move; staying here is not.
+        let leavesAMachine = link.remote != nil && link.isRemote
+        if !isLocalMachine(target) || leavesAMachine {
+            let wanted: MachineTarget = isLocalMachine(target) ? .local : .machine(target)
+            if let refusal = machineRefusal(projectPath: link.projectPath, target: wanted) {
+                KanbanCodeLog.warn("machine-policy", "Move of card=\(cardId.prefix(12)) to \(target) refused: \(refusal)")
+                throw MasterPeerError.failed(refusal)
+            }
+        }
         if isLocalMachine(target) {
             if link.remote != nil, link.isRemote { moveCardToMachine(cardId, to: "local") }
             return
@@ -360,6 +369,11 @@ extension MasterEngine {
         guard let link = store.state.links[cardId] else { throw MasterPeerError.unknownCard(cardId) }
         guard store.state.isOwnedLocally(link) else { throw MasterPeerError.notOwner(cardId) }
         guard link.isLaunching != true, !handoversInFlight.contains(cardId) else { throw MasterPeerError.busy(cardId) }
+        // The project decides first: no peer is contacted for a machine it does not list.
+        if let refusal = machineRefusal(projectPath: link.projectPath, target: .machine(peerName(machineId))) {
+            KanbanCodeLog.warn("machine-policy", "Handover of card=\(cardId.prefix(12)) to \(peerName(machineId)) refused: \(refusal)")
+            throw MasterPeerError.failed(refusal)
+        }
         guard await peerClient(machineId: machineId) != nil else { throw MasterPeerError.unknownPeer(machineId) }
         guard isPeerOnline(machineId) else { throw MasterPeerError.peerOffline(peerName(machineId)) }
         handoversInFlight.insert(cardId)
@@ -419,8 +433,14 @@ extension MasterEngine {
         store.state.peerMachineName(machineId) ?? machineId
     }
 
-    /// Hands a card that never ran to a peer, which launches it there.
-    func launchOnPeer(cardId: String, prompt: String, worktree: String?, peer: MachineIdentity) {
+    /// Hands a card that never ran to a peer, which launches it there. False
+    /// when the project does not allow the peer's machine: the card stays
+    /// here, with the reason on it.
+    @discardableResult
+    func launchOnPeer(cardId: String, prompt: String, worktree: String?, peer: MachineIdentity) -> Bool {
+        if refuseMachine(cardId: cardId, projectPath: store.state.links[cardId]?.projectPath, target: .machine(peer.name)) != nil {
+            return false
+        }
         pendingPeerLaunches[cardId] = PeerLaunch(prompt: prompt, worktree: worktree)
         KanbanCodeLog.info("handover", "Launching card=\(cardId.prefix(12)) on \(peer.name)")
         if store.state.links[cardId]?.column == .backlog {
@@ -429,6 +449,7 @@ extension MasterEngine {
         releasedCards[cardId] = store.state.links[cardId]
         store.dispatch(.releaseCardOwnership(cardId: cardId, to: peer.id))
         notifyPeers()
+        return true
     }
 
     // MARK: Serving a handover

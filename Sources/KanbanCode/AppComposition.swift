@@ -83,7 +83,8 @@ final class AppComposition {
                 NSPasteboard.general.setData(data, forType: .png)
             },
             notifier: MacOSNotificationClient(),
-            remoteMachines: supervisor
+            remoteMachines: supervisor,
+            settingsStore: settings
         )
 
         let boardStore = BoardStore(
@@ -136,6 +137,9 @@ final class AppComposition {
             }
             await supervisor.setLinksProvider {
                 await MainActor.run { boardStore.map { Array($0.state.links.values) } ?? [] }
+            }
+            await supervisor.setProjectsProvider {
+                (try? await settings.read())?.projects
             }
         }
 
@@ -364,7 +368,8 @@ final class AppComposition {
             boxd: store.state.remoteMode.runsOnMachines ? (store.state.boxdSettings ?? BoxdSettings()) : nil,
             availableMachines: AppServices.boxdMachineNames,
             boxdAvailable: AppServices.boxdAvailable,
-            machines: store.state.machineChoices
+            machines: store.state.machineChoices,
+            projects: store.state.configuredProjects
         )
     }
 }

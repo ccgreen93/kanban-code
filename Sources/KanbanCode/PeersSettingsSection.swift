@@ -130,11 +130,16 @@ struct PeersSettingsSection: View {
             terminalToken: terminalToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? nil : terminalToken.trimmingCharacters(in: .whitespacesAndNewlines)
         )
-        save { $0.append(peer) }
         name = ""
         url = ""
         token = ""
         terminalToken = ""
+        // The peer's machine is a new machine: projects without a list get one
+        // before it joins, and the write finishes before the peer is saved.
+        Task {
+            await AppComposition.shared.store.dispatchAndWait(.materializeMachinePolicy)
+            save { $0.append(peer) }
+        }
     }
 
     private func update(_ id: String, _ change: @escaping (inout PeerConfig) -> Void) {

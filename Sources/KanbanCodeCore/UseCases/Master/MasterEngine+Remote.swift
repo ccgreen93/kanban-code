@@ -36,6 +36,11 @@ extension MasterEngine {
     func launchRemoteCard(link: Link, worktree: String?, machine: String? = nil, human: Bool = false, cwd: String? = nil) {
         let projectPath = link.projectPath ?? NSHomeDirectory()
         let assistant = link.effectiveAssistant
+        // The project decides where its cards may run; a machine it does not
+        // list is never replaced by another one.
+        if refuseMachine(cardId: link.id, projectPath: projectPath, target: remoteLaunchTarget(projectPath: projectPath, machine: machine)) != nil {
+            return
+        }
         if let machine, !isLocalMachine(machine), let peer = peerMachine(named: machine) {
             guard PromptPreview.isPreview(link) else {
                 launchOnPeer(cardId: link.id, prompt: link.promptBody ?? link.name ?? "", worktree: worktree, peer: peer)
@@ -85,6 +90,10 @@ extension MasterEngine {
     public func resumeRemoteCard(_ cardId: String, afterDispatch: (() -> Void)? = nil) {
         guard let link = store.state.links[cardId] else { return }
         guard link.sessionLink != nil else {
+            // Refused before the card leaves the backlog.
+            let machine = link.remote?.machineName
+            let target = remoteLaunchTarget(projectPath: link.projectPath ?? NSHomeDirectory(), machine: machine)
+            if refuseMachine(cardId: cardId, projectPath: link.projectPath, target: target) != nil { return }
             if link.column == .backlog { store.dispatch(.moveCard(cardId: cardId, to: .inProgress)) }
             launchRemoteCard(link: link, worktree: link.worktreeLink?.branch, machine: link.remote?.machineName)
             afterDispatch?()
@@ -113,6 +122,9 @@ extension MasterEngine {
             return
         }
         let here = Self.isLocalTarget(target)
+        if refuseMachine(cardId: cardId, projectPath: link.projectPath, target: here ? .local : .machine(target)) != nil {
+            return
+        }
         KanbanCodeLog.info("remote", "Moving card=\(cardId.prefix(12)) to \(here ? "this master" : target)")
         resume(
             cardId: cardId,
