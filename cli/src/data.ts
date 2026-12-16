@@ -817,7 +817,7 @@ function extractText(obj: any): string {
 
 // ── Card building ────────────────────────────────────────────────────
 
-function displayTitle(link: Link): string {
+export function displayTitle(link: Link): string {
   if (link.name) return link.name;
   if (link.promptBody) return link.promptBody.split("\n")[0].slice(0, 80);
   if (link.worktreeLink?.branch) return link.worktreeLink.branch;

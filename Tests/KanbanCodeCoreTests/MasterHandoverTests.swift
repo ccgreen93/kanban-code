@@ -1205,6 +1205,36 @@ struct MasterRolesTests {
         #expect(missing.stderr.contains("not installed"))
     }
 
+    @Test("a move the CLI writes lands on the board and is answered")
+    func inboxMove() async throws {
+        let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("move-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let box = try TestMaster(name: "box", root: root)
+        box.store.dispatch(.cardPlacementLoaded(.free))
+        box.store.dispatch(.createManualTask(Link(id: "card_a", column: .waiting)))
+        box.store.dispatch(.createManualTask(Link(id: "card_b", column: .waiting)))
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let inbox = "\(box.home)/commands/inbox"
+        try FileManager.default.createDirectory(atPath: inbox, withIntermediateDirectories: true)
+        func move(_ id: String, card: String) async throws -> SubagentCommandResponse {
+            let request = SubagentCommandRequest(
+                id: id, operation: .moveCard, createdAt: formatter.string(from: .now),
+                parentCardId: "card_a", cardId: card, column: "done")
+            try JSONEncoder().encode(request).write(to: URL(fileURLWithPath: "\(inbox)/\(id).json"))
+            await box.engine.processPendingSubagentCommands()
+            let data = try Data(contentsOf: URL(fileURLWithPath: "\(box.home)/commands/responses/\(id).json"))
+            return try JSONDecoder().decode(SubagentCommandResponse.self, from: data)
+        }
+
+        #expect(try await move("req_own", card: "card_a").ok)
+        #expect(box.store.state.links["card_a"]?.column == .done)
+        #expect(box.store.state.links["card_a"]?.manualOverrides.column == true)
+        // card_a has no controlling role, so it may not move card_b.
+        #expect(try await move("req_other", card: "card_b").ok == false)
+        #expect(box.store.state.links["card_b"]?.column == .waiting)
+    }
+
     @Test("a queued prompt the CLI writes for a card another master runs reaches that master")
     func inboxToForeignCard() async throws {
         let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("inbox-\(UUID().uuidString)")

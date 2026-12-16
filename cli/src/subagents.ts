@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { cardForTmuxSession, cardFromEnvironment, currentTmuxSessionName } from "./broadcast.js";
-import { readLinks, readSettings } from "./data.js";
+import { displayTitle, readLinks, readSettings } from "./data.js";
 import { slugifyDisplay, truncateSlug } from "./handles.js";
 import { descendantIds, subagentDepth } from "./hierarchy.js";
 import { commandInboxDir, commandResponsesDir } from "./paths.js";
@@ -39,7 +39,8 @@ export type SubagentOperation =
   | "setContextThreshold"
   | "roleHandoff"
   | "roleGate"
-  | "createCard";
+  | "createCard"
+  | "moveCard";
 
 export interface SubagentCommandRequest {
   id: string;
@@ -72,6 +73,8 @@ export interface SubagentCommandRequest {
   projectPath?: string;
   /** A new card that waits in the backlog instead of starting. */
   backlog?: boolean;
+  /** Lane a `moveCard` puts the card in. */
+  column?: string;
 }
 
 export interface SubagentCommandResponse {
@@ -371,4 +374,43 @@ export function buildNewCardFields(
     worktreeName: requestedWorktreeName(opts.worktreeName?.trim() || (opts.worktree ? true : undefined), handle),
     backlog: opts.backlog ? true : undefined,
   };
+}
+
+/** Lane names as typed (raw value or board title) to the app's raw values. */
+const moveColumns: Record<string, string> = {
+  backlog: "backlog",
+  "in-progress": "in_progress",
+  waiting: "requires_attention",
+  "requires-attention": "requires_attention",
+  "in-review": "in_review",
+  done: "done",
+};
+
+export function parseMoveColumn(raw: string): string {
+  const key = raw.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  if (!Object.hasOwn(moveColumns, key)) {
+    throw new Error(`Unknown column "${raw}". Use backlog, in-progress, waiting, in-review, or done.`);
+  }
+  return moveColumns[key]!;
+}
+
+/**
+ * The card a move names: an id, a unique id prefix, or an exact title.
+ * Stricter than `findCard`, which guesses, because this one changes the card.
+ */
+export function findCardToMove(links: Link[], query: string): Link {
+  const exact = links.find((l) => l.id === query);
+  if (exact) return exact;
+  const q = query.toLowerCase();
+  for (const matches of [
+    links.filter((l) => l.id.startsWith(query)),
+    links.filter((l) => displayTitle(l).toLowerCase() === q),
+  ]) {
+    if (matches.length === 1) return matches[0]!;
+    if (matches.length > 1) {
+      const list = matches.slice(0, 10).map((l) => `  ${l.id}  ${displayTitle(l)}`).join("\n");
+      throw new Error(`"${query}" matches ${matches.length} cards. Use one id:\n${list}`);
+    }
+  }
+  throw new Error(`Card "${query}" was not found. Use an id, a unique id prefix, or the exact title (see \`kanban list\`).`);
 }
