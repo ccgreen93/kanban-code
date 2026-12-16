@@ -1963,8 +1963,8 @@ Pass --backlog to park the task for later instead of starting it (a backlog
 card cannot take --worktree). The new card is told which card started it.
 
 A card that was itself started by another card cannot start more unless its
-role controls the board, and no card may have more than 8 active cards it
-started. Without --project the card works in this card's project folder.
+role controls the board. Without --project the card works in this card's
+project folder.
 `
   )
   .action(async (promptArgs: string[], opts) => {

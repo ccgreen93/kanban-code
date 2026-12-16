@@ -29,15 +29,12 @@ public enum SubagentCommandOperation: String, Codable, Sendable {
     case createCard
 }
 
-/// Who may start new cards with `kanban new`, and how many.
+/// Who may start new cards with `kanban new`.
 ///
 /// A card started by another card cannot start more unless its role controls
 /// the board, so a looping or misled worker cannot fan out into an unbounded
-/// number of sessions. Every requester, controllers included, is capped on the
-/// cards it started that are still active.
+/// number of sessions. There is no cap on how many a permitted requester starts.
 public enum NewCardPolicy {
-    public static let maximumActivePerRequester = 8
-
     public static func refusal(
         requester: Link,
         requesterControls: Bool,
@@ -46,11 +43,6 @@ public enum NewCardPolicy {
         if requester.startedByCardId != nil, !requesterControls {
             return "This card was itself started by another card, so it may not start more. "
                 + "Report the work to the card that started you instead."
-        }
-        let active = links.filter { $0.startedByCardId == requester.id && !$0.manuallyArchived }.count
-        if active >= maximumActivePerRequester {
-            return "You already have \(active) active cards you started (the limit is "
-                + "\(maximumActivePerRequester)). Wait for some to finish or archive them."
         }
         return nil
     }

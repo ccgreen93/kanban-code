@@ -85,8 +85,7 @@ no owner and no depth limit, for work that is not yours to supervise. Options:
 `--model`, `--worktree` / `--worktree-name <name>`, `--backlog` (create without
 starting; not with a worktree). Multi-line tasks: `kanban new - <<'EOF' … EOF`.
 A card started by another card can't start more unless its role has
-`controls: true`; at most 8 active cards per starter. The new card is told which
-card started it.
+`controls: true`. The new card is told which card started it.
 
 As a child, report with `kanban parent dm "<message>"`. Use
 `kanban parent dm-and-self-archive "<result>"` **only when the goal is fully reached** — it

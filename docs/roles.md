@@ -170,8 +170,7 @@ edits code, pushes or merges.
 It can also start a new, independent card for separate work, in any role:
 `kanban new --role spec --name x "..."`, or with `--backlog` to park it. A
 card that was itself started by another card may not start more unless its
-role controls the board, and no card may have more than 8 active cards it
-started.
+role controls the board.
 
 ## Transitions
 
