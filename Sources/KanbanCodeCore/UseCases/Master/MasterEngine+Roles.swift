@@ -68,7 +68,7 @@ extension MasterEngine {
                 serviceIdOverride: serviceId,
                 keepSelection: true
             )
-            if let column { self.store.dispatch(.moveCard(cardId: cardId, to: column)) }
+            if let column { self.store.dispatch(.moveCard(cardId: cardId, to: column, byHandoff: true)) }
         }
         return cardId
     }

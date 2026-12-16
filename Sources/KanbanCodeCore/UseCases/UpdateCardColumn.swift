@@ -18,6 +18,12 @@ public enum UpdateCardColumn {
         let hasPR = !link.prLinks.isEmpty
         let allPRsDone = link.allPRsDone
 
+        // A hand-off's lane lasts until the work lands; a lane the user chose stays.
+        if allPRsDone && link.isPlacedByHandoff {
+            link.manualOverrides.column = false
+            link.updatedAt = .now
+        }
+
         let newColumn = AssignColumn.assign(
             link: link,
             activityState: activityState,

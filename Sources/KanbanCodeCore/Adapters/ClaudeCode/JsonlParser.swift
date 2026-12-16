@@ -229,6 +229,14 @@ public enum JsonlParser {
         return latest
     }
 
+    /// The record from the first transcript that has one.
+    public static func extractLatestLinkedPR(fromFirstOf paths: [String]) async -> DiscoveredPR? {
+        for path in paths {
+            if let found = try? await extractLatestLinkedPR(from: path) { return found }
+        }
+        return nil
+    }
+
     private static func linkedPR(from obj: [String: Any]) -> DiscoveredPR? {
         guard obj["type"] as? String == "pr-link" else { return nil }
         let number: Int?
@@ -392,7 +400,8 @@ public enum JsonlParser {
     /// The branch a pushed ref names on the remote, nil for the default
     /// branches and flags. `HEAD:main` pushes to main, `+a:refs/heads/b` to b.
     static func pushedBranchName(_ ref: String) -> String? {
-        var branch = Substring(ref)
+        // A command quoted in prose or a string drags its punctuation along.
+        var branch = Substring(ref.trimmingCharacters(in: CharacterSet(charactersIn: "`'\"();|&,.")))
         if branch.hasPrefix("+") { branch = branch.dropFirst() }
         if let colon = branch.lastIndex(of: ":") { branch = branch[branch.index(after: colon)...] }
         if branch.hasPrefix("refs/heads/") { branch = branch.dropFirst("refs/heads/".count) }

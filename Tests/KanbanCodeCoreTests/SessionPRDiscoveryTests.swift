@@ -123,6 +123,37 @@ struct SessionPRDiscoveryTests {
         #expect(all.map(\.branch) == ["fix/remote-name"])
     }
 
+    @Test("punctuation around a quoted command is not part of the branch")
+    func quotedCommandPunctuation() {
+        #expect(JsonlParser.pushedBranchName("HEAD`") == nil)
+        #expect(JsonlParser.pushedBranchName("main\")") == nil)
+        #expect(JsonlParser.pushedBranchName("\"feat/x\";") == "feat/x")
+        #expect(JsonlParser.pushedBranchName("release/1.2") == "release/1.2")
+    }
+
+    @Test("the pull request an earlier role stage opened is found after the hand-off")
+    func linkedPRFromAnEarlierStage() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        func transcript(_ name: String, _ line: String) throws -> String {
+            let path = (dir as NSString).appendingPathComponent(name)
+            try line.write(toFile: path, atomically: true, encoding: .utf8)
+            return path
+        }
+        func stage(_ role: String, _ path: String) -> RoleStage {
+            RoleStage(role: role, sessionId: role, sessionPath: path, summary: nil, handedOffTo: "next", endedAt: .now)
+        }
+        let build = try transcript("build.jsonl", prLink(15))
+        let review = try transcript("review.jsonl", prLink(16))
+        let merge = try transcript("merge.jsonl", bash("git status", cwd: "/repos/x"))
+        var card = Link(sessionLink: SessionLink(sessionId: "merge", sessionPath: merge))
+        card.roleHistory = [stage("build", build), stage("review", review)]
+
+        #expect(card.sessionPathsNewestFirst == [merge, review, build])
+        #expect(await JsonlParser.extractLatestLinkedPR(fromFirstOf: card.sessionPathsNewestFirst)?.number == 16)
+        #expect(await JsonlParser.extractLatestLinkedPR(fromFirstOf: [merge, "/nope"]) == nil)
+    }
+
     @Test("the capped scan does not read a push further back than its window")
     func cappedScanStopsAtTheWindow() async throws {
         let dir = try makeTempDir()
