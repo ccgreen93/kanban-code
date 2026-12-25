@@ -293,8 +293,9 @@ public struct Link: Identifiable, Codable, Sendable, Equatable {
     /// resume can go back to the same machine.
     public var remote: RemoteLink?
 
-    /// Manual sort order within a column. Cards with sortOrder are sorted by it
-    /// (lower first); cards without fall back to time-based sort.
+    /// Manual sort order among cards of the same priority in a column (priority
+    /// ranks first). Cards with sortOrder are sorted by it (lower first); cards
+    /// without fall back to time-based sort.
     public var sortOrder: Int?
 
     /// When set, show this card in the pinned section while preserving its real column.
