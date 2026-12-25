@@ -692,17 +692,19 @@ public final class AppState: @unchecked Sendable {
         // Per-column sorted arrays. Indices are sorted, not the cards: a
         // card is a large value and a sort moves each one many times.
         var indicesByColumn: [KanbanCodeColumn: [Int]] = [:]
-        var sortKeys: [(order: Int?, time: Date, id: String)] = []
+        var sortKeys: [(priority: Int, order: Int?, time: Date, id: String)] = []
         sortKeys.reserveCapacity(newFiltered.count)
         for i in newFiltered.indices {
             let link = newFiltered[i].link
-            sortKeys.append((link.sortOrder, link.lastActivity ?? link.updatedAt, link.id))
+            sortKeys.append((link.priority?.rank ?? 0, link.sortOrder, link.lastActivity ?? link.updatedAt, link.id))
             if link.parentCardId == nil { indicesByColumn[link.column, default: []].append(i) }
         }
         var newByColumn: [KanbanCodeColumn: [KanbanCodeCard]] = [:]
         for column in KanbanCodeColumn.allCases {
             let sorted = (indicesByColumn[column] ?? []).sorted { i, j in
                 let a = sortKeys[i], b = sortKeys[j]
+                // Priority ranks first; a drag only reorders within one priority.
+                if a.priority != b.priority { return a.priority > b.priority }
                 switch (a.order, b.order) {
                 case (let x?, let y?): return x < y
                 case (_?, nil): return true
