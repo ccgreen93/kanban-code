@@ -360,6 +360,76 @@ struct ReducerTests {
         #expect(effects.count == 3)
     }
 
+    // MARK: - Priority order
+
+    private func linkWith(_ id: String, _ priority: CardPriority?, at seconds: TimeInterval) -> Link {
+        var link = makeLink(id: id, column: .backlog, updatedAt: Date(timeIntervalSince1970: seconds))
+        link.priority = priority
+        return link
+    }
+
+    @Test("Cards in a column sort by priority, highest first")
+    func cardsSortByPriority() {
+        let state = stateWith([
+            linkWith("card_none", nil, at: 300),
+            linkWith("card_low", .low, at: 200),
+            linkWith("card_urgent", .urgent, at: 100),
+        ])
+
+        #expect(state.cards(in: .backlog).map(\.id) == ["card_urgent", "card_low", "card_none"])
+    }
+
+    @Test("Cards with the same priority keep activity order")
+    func samePriorityKeepsActivityOrder() {
+        let state = stateWith([
+            linkWith("card_old", .high, at: 100),
+            linkWith("card_new", .high, at: 200),
+        ])
+
+        #expect(state.cards(in: .backlog).map(\.id) == ["card_new", "card_old"])
+    }
+
+    @Test("A drag within one priority holds after a rebuild")
+    func reorderWithinPriorityHolds() {
+        var state = stateWith([
+            linkWith("card_urgent", .urgent, at: 50),
+            linkWith("card_a", .medium, at: 200),
+            linkWith("card_b", .medium, at: 100),
+        ])
+
+        _ = Reducer.reduce(state: &state, action: .reorderCard(cardId: "card_b", targetCardId: "card_a", above: true))
+        state.rebuildCards()
+
+        #expect(state.cards(in: .backlog).map(\.id) == ["card_urgent", "card_b", "card_a"])
+    }
+
+    @Test("A card dropped above a higher priority stays at the top of its own")
+    func dropAboveHigherPriorityStaysInOwnLevel() {
+        var state = stateWith([
+            linkWith("card_urgent1", .urgent, at: 400),
+            linkWith("card_urgent2", .urgent, at: 300),
+            linkWith("card_low1", .low, at: 200),
+            linkWith("card_low2", .low, at: 100),
+        ])
+
+        _ = Reducer.reduce(state: &state, action: .reorderCard(cardId: "card_low2", targetCardId: "card_urgent1", above: true))
+        state.rebuildCards()
+
+        #expect(state.cards(in: .backlog).map(\.id) == ["card_urgent1", "card_urgent2", "card_low2", "card_low1"])
+        #expect(state.links["card_low2"]?.priority == .low)
+    }
+
+    @Test("Moving a card to another column clears its manual order")
+    func moveCardClearsSortOrder() {
+        var link = makeLink(id: "card_m3", column: .backlog)
+        link.sortOrder = 2
+        var state = stateWith([link])
+
+        _ = Reducer.reduce(state: &state, action: .moveCard(cardId: "card_m3", to: .inProgress))
+
+        #expect(state.links["card_m3"]?.sortOrder == nil)
+    }
+
     @Test("A drag survives a reconcile that snapshotted the old order")
     func reorderSurvivesStaleReconcile() {
         let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
